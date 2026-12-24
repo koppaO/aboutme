@@ -6,7 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app import db, schemas
-from app.content import load, seed_theme
+from app.content import PREVIOUS_DEFAULT_THEME, load, seed_theme
 from app.main import app
 
 client = TestClient(app)
@@ -153,6 +153,7 @@ class _FakeConn:
     "stored",
     [
         LEGACY_THEME,
+        PREVIOUS_DEFAULT_THEME,
         {**seed_theme(), "sun": {"top": 0, "right": 0, "size": 1}},
         {"light": seed_theme()["light"]},
         "not a theme",
@@ -164,6 +165,14 @@ def test_startup_replaces_legacy_theme(stored) -> None:
     assert len(conn.updates) == 1
     assert conn.updates[0][1] == db.SITE_ROW_ID
     assert conn.theme == seed_theme()
+
+
+def test_startup_preserves_customized_previous_palette() -> None:
+    custom = json.loads(json.dumps(PREVIOUS_DEFAULT_THEME))
+    custom["light"]["colors"]["--ink"] = "#141414"
+    conn = _FakeConn(custom)
+    db._upgrade_legacy_theme(conn)
+    assert conn.updates == []
 
 
 def test_startup_keeps_current_theme() -> None:

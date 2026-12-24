@@ -23,7 +23,7 @@
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />
-    <meta name="theme-color" content="#0f1633" media="(prefers-color-scheme: dark)" />
+    <meta name="theme-color" content="#090909" media="(prefers-color-scheme: dark)" />
     <link rel="preload" href="/vendor/fonts/mona-sans-2.0.27/KoppaSansVF.subset.woff2" as="font" type="font/woff2" crossorigin />
     <link rel="stylesheet" href="/styles.css" />
     <script src="/theme.js"></script>
@@ -34,7 +34,7 @@
     <div class="preloader" id="preloader" role="status" aria-live="polite" data-i18n="loading">загрузка</div>
 
     <header class="masthead">
-      <a class="brand" href="/" data-inert-with-terminal>
+      <a class="brand" href="#hero" data-inert-with-terminal>
         <svg class="brand-icon" aria-hidden="true" viewBox="0 0 32 32" width="32" height="32">
           <path d="M8 9.5 14.5 16 8 22.5M19 22.5h5" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="square" />
         </svg>
@@ -45,7 +45,7 @@
         <a href="#projects-section" data-i18n="nav.projects">Проекты</a>
         <a href="#timeline-section" data-i18n="section.timeline">Таймлайн</a>
         <a href="#skills-section" data-i18n="section.stack">Стек</a>
-        <a href="/clips.html" data-i18n="nav.clips">Клипы</a>
+        <a href="#clips-section" data-i18n="nav.clips">Клипы</a>
       </nav>
       <div class="controls">
         <div class="lang" role="group" aria-label="Язык" data-i18n-aria-label="lang.label" data-inert-with-terminal>
@@ -88,15 +88,6 @@
             </a>
             <span id="primary-social"></span>
           </div>
-        </div>
-        <div class="figure" hidden>
-          <canvas id="knot" width="1080" height="880" aria-hidden="true"></canvas>
-          <button type="button" class="next-shape" data-i18n-aria-label="hero.next" data-i18n-title="hero.next">
-            <span aria-hidden="true" id="shape-count">01 / 03</span>
-            <svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
-              <path d="M2 5h2.5c4 0 4 8 8 8H16m-3 3 3-3-3-3M2 13h2.5c1.2 0 2.2-1 3-2.2m3-3.6c.8-1.2 1.8-2.2 3-2.2H16m-3-3 3 3-3 3" />
-            </svg>
-          </button>
         </div>
       </section>
 
@@ -152,12 +143,20 @@
         </div>
       </section>
 
+      <section id="clips-section" class="row" aria-labelledby="clips-title">
+        <h2 id="clips-title" class="row-title" data-i18n="clips.title">Клипы</h2>
+        <div class="row-body">
+          <p class="prose" data-i18n="clips.headline">Здесь будут короткие видео с проектов.</p>
+          <a class="back-top" href="#hero" data-i18n="footer.top">Наверх ↑</a>
+        </div>
+      </section>
     </main>
 
-    <footer class="site-foot" data-inert-with-terminal>
-      <p data-i18n="footer.built">Сайт работает на своём API: nginx и FastAPI.</p>
-      <a href="#hero" data-i18n="footer.top">Наверх ↑</a>
-    </footer>
+    <div class="chapter-bar" data-inert-with-terminal>
+      <span id="position" aria-hidden="true"></span>
+      <div class="track-line" aria-hidden="true"></div>
+      <a id="advance" href="#about-section"></a>
+    </div>
 
     <div
       id="terminal"

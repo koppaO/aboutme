@@ -15,7 +15,7 @@ import psycopg
 from psycopg import sql
 
 from app import schemas
-from app.content import seed_about, seed_projects, seed_theme
+from app.content import PREVIOUS_DEFAULT_THEME, seed_about, seed_projects, seed_theme
 
 SITE_ROW_ID = 1
 CONTENT_RESOURCES = {"about": "me", "projects": "projects", "theme": "theme"}
@@ -299,10 +299,11 @@ def _seed_first_admin_postgres(conn) -> None:
 
 def _upgrade_legacy_theme(conn) -> None:
     row = conn.execute(
-        "SELECT theme FROM site_state WHERE id = %s",
+        "SELECT theme FROM site_state WHERE id = %s FOR UPDATE",
         (SITE_ROW_ID,),
     ).fetchone()
-    if row is None or schemas.is_current_theme(row[0]):
+    # Меняем только прежнюю стандартную палитру. Авторские цвета сохраняем.
+    if row is None or (schemas.is_current_theme(row[0]) and row[0] != PREVIOUS_DEFAULT_THEME):
         return
     conn.execute(
         """

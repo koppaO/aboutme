@@ -159,117 +159,6 @@ function rainbow(hue, alpha = 1) {
   return `rgba(${r}, ${g}, ${b}, ${alpha})`;
 }
 
-// Три замкнутые кривые. Кольца поперёк касательной образуют поверхность.
-// Сначала рисуем дальние грани, чтобы линии не просвечивали сквозь узел.
-function knotFaces(shape) {
-  function curve(t) {
-    const { sin, cos } = Math;
-    if (shape === 1) {
-      return [2.4 * cos(t), 1.5 * sin(t), 1.5 * sin(3 * t)];
-    }
-    if (shape === 2) {
-      return [2.6 * cos(t), 1.3 * sin(2 * t), sin(t)];
-    }
-    return [sin(t) + 2 * sin(2 * t), cos(t) - 2 * cos(2 * t), -sin(3 * t)];
-  }
-
-  const rings = shape === 0 ? 136 : 104;
-  const sides = 26;
-  const radius = shape === 0 ? 0.71 : 0.76;
-  const roll = shape === 0 ? -0.32 : 0.35;
-  const tilt = shape === 1 ? 0.73 : 0.22;
-  const rows = [];
-  for (let i = 0; i < rings; i++) {
-    const t = (2 * Math.PI * i) / rings;
-    const center = curve(t);
-    const [dx, dy, dz] = curve(t + 0.001).map((p, k) => p - center[k]);
-    const yaw = Math.atan2(dy, dx);
-    const pitch = Math.atan2(dz, Math.hypot(dx, dy));
-    const ring = [];
-    for (let j = 0; j < sides; j++) {
-      const angle = (2 * Math.PI * j) / sides;
-      const a = radius * Math.cos(angle);
-      const b = radius * Math.sin(angle);
-      const x = center[0] - a * Math.sin(yaw) - b * Math.sin(pitch) * Math.cos(yaw);
-      const y = center[1] + a * Math.cos(yaw) - b * Math.sin(pitch) * Math.sin(yaw);
-      const z = center[2] + b * Math.cos(pitch);
-      const v = y * Math.cos(tilt) - z * Math.sin(tilt);
-      ring.push([
-        x * Math.cos(roll) - v * Math.sin(roll),
-        x * Math.sin(roll) + v * Math.cos(roll),
-        y * Math.sin(tilt) + z * Math.cos(tilt),
-      ]);
-    }
-    rows.push(ring);
-  }
-  const faces = [];
-  rows.forEach((row, i) => {
-    const next = rows[(i + 1) % rings];
-    row.forEach((p, j) => {
-      const k = (j + 1) % sides;
-      const points = [p, next[j], next[k], row[k]];
-      const depth = points.reduce((sum, point) => sum + point[2], 0);
-      faces.push({ points, depth });
-    });
-  });
-  return faces.sort((a, b) => a.depth - b.depth);
-}
-
-function setupFigure() {
-  const box = document.querySelector(".figure");
-  const canvas = document.getElementById("knot");
-  const context = canvas.getContext("2d");
-  if (!context) {
-    return;
-  }
-  let shape = 0;
-  let previous = "";
-  function draw() {
-    const ink = getComputedStyle(canvas).getPropertyValue("--accent").trim();
-    const bg = cssVar("--bg");
-    const key = [shape, ink, bg].join();
-    if (key === previous) {
-      return;
-    }
-    previous = key;
-    const faces = knotFaces(shape);
-    const points = faces.flatMap((face) => face.points);
-    const xs = points.map((point) => point[0]);
-    const ys = points.map((point) => point[1]);
-    const left = Math.min(...xs);
-    const top = Math.min(...ys);
-    const width = Math.max(...xs) - left;
-    const height = Math.max(...ys) - top;
-    const scale = 0.94 * Math.min(canvas.width / width, canvas.height / height);
-    context.resetTransform();
-    context.clearRect(0, 0, canvas.width, canvas.height);
-    context.translate(canvas.width / 2, canvas.height / 2);
-    context.scale(scale, scale);
-    context.translate(-left - width / 2, -top - height / 2);
-    context.lineWidth = 2.5 / scale;
-    context.lineJoin = "round";
-    context.fillStyle = bg;
-    context.strokeStyle = ink;
-    for (const face of faces) {
-      context.beginPath();
-      for (const [x, y] of face.points) {
-        context.lineTo(x, y);
-      }
-      context.closePath();
-      context.fill();
-      context.stroke();
-    }
-  }
-  draw();
-  box.hidden = false;
-  box.querySelector("button").addEventListener("click", () => {
-    shape = (shape + 1) % 3;
-    document.getElementById("shape-count").textContent = `0${shape + 1} / 03`;
-    draw();
-  });
-  window.addEventListener("aboutme:theme", draw);
-}
-
 // --- Загрузка ------------------------------------------------------------------
 
 function finishBoot() {
@@ -493,9 +382,6 @@ function renderTimeline(raw) {
     entry.append(el("p", "tl-when", `${item.start} – ${end}`));
     const dot = el("span", "tl-dot");
     dot.setAttribute("aria-hidden", "true");
-    // Маркеры идут по кругу радуги от первого события к последнему.
-    dot.dataset.hue = String(Math.round((index / Math.max(items.length, 2)) * 300));
-    dot.style.setProperty("background", rainbow(Number(dot.dataset.hue)));
     entry.append(dot);
     entry.append(el("h3", "tl-title", pick(item.title)));
     const meta = timelineMeta(item);
@@ -505,12 +391,6 @@ function renderTimeline(raw) {
     list.append(entry);
   });
   section.hidden = false;
-}
-
-function recolorTimeline() {
-  for (const dot of document.querySelectorAll(".tl-dot")) {
-    dot.style.setProperty("background", rainbow(Number(dot.dataset.hue) || 0));
-  }
 }
 
 // --- Проекты --------------------------------------------------------------------
@@ -945,6 +825,31 @@ function mountPhysics(Matter, items) {
   });
   Matter.Composite.add(engine.world, [...walls, ...bodies]);
 
+  // После первого падения у каждой капсулы появляется свой потолок.
+  // Коррекция после шага срабатывает и при броске сквозь стену за один кадр.
+  const inside = new Set();
+  const radii = bodies.map((body) => (body.bounds.max.x - body.bounds.min.x) / 2);
+  Matter.Events.on(engine, "afterUpdate", () => {
+    for (const [i, body] of bodies.entries()) {
+      const { x, y } = body.position;
+      const half = capsuleHeight / 2;
+      if (y >= half) inside.add(body);
+      if (!inside.has(body)) continue;
+      const radius = Math.min(width / 2, radii[i]);
+      const left = radius;
+      const right = width - radius;
+      const px = Math.max(left, Math.min(right, x));
+      const py = Math.max(half, Math.min(height - half, y));
+      if (px === x && py === y) continue;
+      const velocity = Matter.Body.getVelocity(body);
+      Matter.Body.setPosition(body, { x: px, y: py });
+      Matter.Body.setVelocity(body, {
+        x: (x - px) * velocity.x > 0 ? -velocity.x * 0.4 : velocity.x,
+        y: (y - py) * velocity.y > 0 ? -velocity.y * 0.4 : velocity.y,
+      });
+    }
+  });
+
   const mouse = Matter.Mouse.create(render.canvas);
   if (mouse.mousewheel) {
     mouse.element.removeEventListener("wheel", mouse.mousewheel);
@@ -1252,7 +1157,7 @@ const TRAIL_POOL_MAX = 64;
 const TRAIL_LIFE = 420;
 const TRAIL_GAP = 40;
 const TRAIL_CHARS = "->+=<*&/#%";
-const TRAIL_PALETTE = ["#f73678", "#ff7a1a", "#f5c400", "#5fed83", "#19c3e6", "#583af7", "#ae85ff"];
+const TRAIL_PALETTE = ["#ea1d2c", "#ff6559", "#bd1023", "#ff4242"];
 // Клетки ложатся только внутрь этих блоков, сетка выровнена по их краям.
 const TRAIL_ZONES = [
   "#hero",
@@ -1264,7 +1169,7 @@ const TRAIL_ZONES = [
 // Вокруг текста и всего, с чем можно взаимодействовать, держим отступ в две клетки.
 const TRAIL_AVOID = "a, button, input, textarea, select, img, .chip, .kind-btn";
 // Эти места закрыты целиком: пластинка с кнопкой, капсулы, лента проектов.
-const TRAIL_CLOSED = "#player, .skills-world, .strip, .figure";
+const TRAIL_CLOSED = "#player, .skills-world, .strip";
 
 function randomGlyph() {
   return GLYPH_CHARSET[Math.floor(Math.random() * GLYPH_CHARSET.length)];
@@ -1706,8 +1611,8 @@ const COMMAND_LIBRARY = {
   },
   clips: {
     about: "cmd.clips",
-    run() {
-      window.location.assign("/clips.html");
+    run({ close }) {
+      if (scrollToSection("clips-section")) close();
     },
   },
   status: {
@@ -1988,7 +1893,6 @@ if (!previewMode) {
   window.addEventListener("aboutme:lang", rerender);
 }
 window.addEventListener("aboutme:theme", () => {
-  recolorTimeline();
   recolorPhysics();
 });
 
@@ -2017,6 +1921,135 @@ function renderContent(me, projects) {
   }
   trailInvalidate();
 }
+
+// Нативная прокрутка сохраняет свайпы, якоря и доступ к длинным разделам.
+function setupChapters() {
+  const root = document.documentElement;
+  const header = document.querySelector(".masthead");
+  const bar = document.querySelector(".chapter-bar");
+  const sections = Array.from(document.querySelectorAll("main > section"));
+  const advance = document.getElementById("advance");
+  const position = document.getElementById("position");
+  const number = (n) => String(n).padStart(2, "0");
+  let current;
+  let inset = 0;
+  let queued = false;
+
+  function update() {
+    queued = false;
+    const visible = sections.filter((section) => !section.hidden);
+    const center = (innerHeight + inset - bar.offsetHeight) / 2;
+    const index = visible.findIndex((section) => section.getBoundingClientRect().bottom > center);
+    const active = visible[index];
+    if (!active) return;
+    if (active !== current) {
+      root.classList.toggle("backwards", sections.indexOf(active) < sections.indexOf(current));
+      current?.classList.remove("in-view");
+      active.classList.add("in-view");
+      current = active;
+      for (const { link, section } of navigation) {
+        if (section === active) link.setAttribute("aria-current", "location");
+        else link.removeAttribute("aria-current");
+      }
+    }
+    const next = visible[index + 1];
+    const label = next ? next.querySelector("h2").textContent + " ↓" : t("footer.top");
+    if (advance.textContent !== label) {
+      advance.textContent = label;
+      if (!previewMode) advance.href = "#" + (next || visible[0]).id;
+    }
+    const count = number(index + 1) + " / " + number(visible.length);
+    if (position.textContent !== count) position.textContent = count;
+    bar.style.setProperty("--progress", (index + 1) / visible.length);
+  }
+
+  function schedule() {
+    if (!queued) requestAnimationFrame(update);
+    queued = true;
+  }
+
+  function measure() {
+    inset = header.offsetHeight;
+    root.style.setProperty("--top-space", inset + "px");
+    root.style.setProperty("--bottom-space", bar.offsetHeight + "px");
+    schedule();
+  }
+
+  const observer = new ResizeObserver(measure);
+  observer.observe(header);
+  observer.observe(bar);
+  sections.forEach((section) => observer.observe(section));
+  window.addEventListener("scroll", schedule, { passive: true });
+  window.addEventListener("aboutme:lang", schedule);
+  measure();
+  if (previewMode) {
+    bar.inert = true;
+    return;
+  }
+  root.classList.add("chapters");
+
+  function step(direction, wheel = false) {
+    if (!current) return false;
+    const box = current.getBoundingClientRect();
+    const bottom = innerHeight - bar.offsetHeight;
+    const space = direction > 0 ? box.bottom - bottom : inset - box.top;
+    const behavior = calm() ? "instant" : "smooth";
+    if (space > 2) {
+      // В длинном разделе колесо прокручивает текст с обычной скоростью.
+      if (wheel) return false;
+      const distance = Math.min(space, (bottom - inset) * 0.85);
+      window.scrollBy({ top: direction * distance, behavior });
+      return true;
+    }
+    const visible = sections.filter((section) => !section.hidden);
+    const target = visible[visible.indexOf(current) + direction];
+    if (!target) return false;
+    target.scrollIntoView({ block: direction > 0 ? "start" : "end", behavior });
+    return true;
+  }
+
+  // У трекпада после жеста есть инерция. До остановки не перелистываем второй раз.
+  let lastWheel = 0;
+  let lockedUntil = 0;
+  let distance = 0;
+  let gestureStart = 0;
+  window.addEventListener("wheel", (event) => {
+    if (event.defaultPrevented || event.ctrlKey || event.shiftKey || event.metaKey ||
+        Math.abs(event.deltaX) >= Math.abs(event.deltaY) ||
+        !document.getElementById("terminal").hidden || !current) return;
+    const now = performance.now();
+    const gap = now - lastWheel;
+    lastWheel = now;
+    if (gap > 140) distance = 0;
+    if (now < lockedUntil) {
+      if (gap < 140 && now - gestureStart < 800) lockedUntil = Math.max(lockedUntil, now + 140);
+      event.preventDefault();
+      return;
+    }
+    const direction = Math.sign(event.deltaY);
+    const box = current.getBoundingClientRect();
+    if (direction > 0 ? box.bottom > innerHeight - bar.offsetHeight + 2 : box.top < inset - 2) return;
+    event.preventDefault();
+    distance += event.deltaY * (event.deltaMode ? 30 : 1);
+    if (Math.abs(distance) < 24) return;
+    if (step(direction, true)) {
+      gestureStart = now;
+      lockedUntil = now + (calm() ? 150 : 520);
+    }
+    distance = 0;
+  }, { passive: false });
+
+  window.addEventListener("keydown", (event) => {
+    if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey ||
+        event.target.closest("input,textarea,select,[contenteditable],audio,video,[role=slider]") ||
+        !document.getElementById("terminal").hidden) return;
+    const direction = { ArrowDown: 1, ArrowUp: -1, PageDown: 1, PageUp: -1 }[event.key];
+    if (!direction) return;
+    event.preventDefault();
+    if (!event.repeat) step(direction);
+  });
+}
+
 
 function setupPreview() {
   // В режиме редактора переходы и команды терминала выключены.
@@ -2069,7 +2102,7 @@ function setupPreview() {
 }
 
 async function main() {
-  setupFigure();
+  setupChapters();
   bindStrip(document.getElementById("project-strip"));
   if (previewMode) {
     setupPreview();
@@ -2079,6 +2112,10 @@ async function main() {
   try {
     const [me, projects] = await Promise.all([loadJson("/api/me"), loadJson("/api/projects")]);
     renderContent(me, projects);
+    const anchor = document.getElementById(location.hash.slice(1));
+    if (anchor?.matches("main > section:not([hidden])")) {
+      anchor.scrollIntoView({ behavior: "instant" });
+    }
     watchSkills();
   } catch (err) {
     showStatus("status.loadFail");

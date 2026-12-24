@@ -5,8 +5,8 @@
   --muted: #656572;
   --edge: #e4e4eb;
   --soft: #f7f7fa;
-  --accent: #5638ed;
-  --tint: #eeebff;
+  --accent: #d51624;
+  --tint: #ffeded;
   --good: #188555;
   --bad: #b12c39;
   --pad: clamp(20px, 2.2vw, 40px);
@@ -21,13 +21,13 @@
 }
 
 [data-theme="dark"] .admin {
-  --bg: #111524;
-  --ink: #f2f3ff;
-  --muted: #a4abc1;
-  --edge: #30364c;
-  --soft: #191e30;
-  --accent: #b4a7ff;
-  --tint: #302956;
+  --bg: #0d0d0d;
+  --ink: #fafafa;
+  --muted: #acacac;
+  --edge: #363636;
+  --soft: #191919;
+  --accent: #ff6262;
+  --tint: #3d181b;
   --good: #61df9a;
   --bad: #ff909f;
 }

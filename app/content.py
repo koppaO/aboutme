@@ -13,6 +13,30 @@ DEFAULT_THEME: dict[str, Any] = {
             "--muted": "#5c5c5c",
             "--line": "#000000",
             "--panel": "#f5f5f5",
+            "--signal": "#d51624",
+        }
+    },
+    "dark": {
+        "colors": {
+            "--bg": "#090909",
+            "--ink": "#f6f5f3",
+            "--muted": "#aaa7a7",
+            "--line": "#333131",
+            "--panel": "#161515",
+            "--signal": "#ff4848",
+        }
+    },
+}
+
+
+PREVIOUS_DEFAULT_THEME: dict[str, Any] = {
+    "light": {
+        "colors": {
+            "--bg": "#ffffff",
+            "--ink": "#000000",
+            "--muted": "#5c5c5c",
+            "--line": "#000000",
+            "--panel": "#f5f5f5",
             "--signal": "#000000",
         }
     },
