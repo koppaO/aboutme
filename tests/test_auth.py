@@ -235,6 +235,101 @@ def test_get_public_without_login() -> None:
     assert client.get("/projects").status_code == 200
 
 
+EDITOR = "/admin/content"
+
+
+def test_editor_requires_login_and_same_origin_for_writes() -> None:
+    assert client.get(EDITOR).status_code == 401
+    assert client.put(EDITOR, json={}, headers=ORIGIN).status_code == 401
+    assert _login().status_code == 200
+    assert client.put(EDITOR, json={}).status_code == 403
+    assert client.put(EDITOR, json={}, headers={"Origin": "https://example.com"}).status_code == 403
+
+
+def test_editor_saves_all_sections_and_rejects_stale_draft() -> None:
+    assert _login().status_code == 200
+    response = client.get(EDITOR)
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store"
+    draft = response.json()
+    assert isinstance(draft["revision"], str)
+    assert draft["revision"]
+    assert draft["about"] == client.get("/me").json()
+    assert draft["projects"] == client.get("/projects").json()
+    assert draft["theme"] == client.get("/theme").json()
+    draft["about"]["name"] = " Новое имя "
+    draft["projects"]["projects"] = []
+    draft["theme"]["dark"]["colors"]["--signal"] = "#ABC"
+    saved = client.put(EDITOR, json=draft, headers=ORIGIN)
+    assert saved.status_code == 200
+    assert saved.headers["cache-control"] == "no-store"
+    current = saved.json()
+    assert current["revision"] != draft["revision"]
+    assert current["about"]["name"] == "Новое имя"
+    assert current["theme"]["dark"]["colors"]["--signal"] == "#abc"
+    assert current["projects"] == {"projects": []}
+    assert client.get("/me").json() == current["about"]
+    assert client.get("/projects").json() == current["projects"]
+    assert client.get("/theme").json() == current["theme"]
+    draft["about"]["name"] = "Другая вкладка"
+    assert client.put(EDITOR, json=draft, headers=ORIGIN).status_code == 409
+    assert client.get(EDITOR).json() == current
+    assert client.put(EDITOR, json=current, headers=ORIGIN).json() == current
+
+
+def test_editor_detects_changes_from_legacy_put() -> None:
+    assert _login().status_code == 200
+    draft = client.get(EDITOR).json()
+    assert client.put("/me", json={"name": "Алиса"}, headers=ORIGIN).status_code == 200
+    draft["projects"]["projects"] = []
+    assert client.put(EDITOR, json=draft, headers=ORIGIN).status_code == 409
+    assert client.get("/me").json()["name"] == "Алиса"
+    assert client.get("/projects").json()["projects"]
+
+
+@pytest.mark.parametrize("section", ["revision", "about", "projects", "theme"])
+def test_editor_missing_section_never_saves_partial_changes(section) -> None:
+    assert _login().status_code == 200
+    original = client.get(EDITOR).json()
+    draft = {**original, "about": {"name": "Не сохранять"}, "projects": {"projects": []}}
+    del draft[section]
+    response = client.put(EDITOR, json=draft, headers=ORIGIN)
+    assert response.status_code == 422
+    assert response.json()["detail"]["section"] == section
+    assert client.get(EDITOR).json() == original
+
+
+def test_editor_invalid_link_does_not_publish_other_sections() -> None:
+    assert _login().status_code == 200
+    original = client.get(EDITOR).json()
+    draft = {
+        **original,
+        "about": {"name": "Новое имя"},
+        "projects": {"projects": [{"title": "Проект", "links": [{"name": "Сайт", "url": "http://["}]}]},
+    }
+    response = client.put(EDITOR, json=draft, headers=ORIGIN)
+    assert response.status_code == 422
+    assert response.json()["detail"] == {"section": "projects", "message": "invalid url"}
+    assert client.get(EDITOR).json() == original
+
+
+def test_editor_permissions_apply_to_each_changed_section() -> None:
+    db.create_role("editor")
+    db.set_role_resources("editor", ["me"])
+    db.create_user("editor", PASSWORD_HASH, "editor")
+    assert _login(login="editor").status_code == 200
+    draft = client.get(EDITOR).json()
+    draft["about"]["name"] = "Редактор"
+    forbidden = {**draft, "projects": {"projects": []}}
+    assert client.put(EDITOR, json=forbidden, headers=ORIGIN).status_code == 403
+    assert client.get(EDITOR).json()["revision"] == draft["revision"]
+    assert client.put(EDITOR, json=draft, headers=ORIGIN).status_code == 200
+    assert client.get("/me").json()["name"] == "Редактор"
+    db.set_role_resources("editor", ["users"])
+    assert client.get(EDITOR).status_code == 403
+    assert client.put(EDITOR, json=draft, headers=ORIGIN).status_code == 403
+
+
 def test_put_me_roundtrip() -> None:
     assert _login().status_code == 200
     body = {

@@ -1,4 +1,4 @@
-// Админка: формы для /api/me, /api/projects, /api/theme и POST /api/users.
+// Редактор портфолио и отдельная форма создания пользователя.
 // Разметка строится только через createElement и textContent: данные из API
 // никогда не попадают в страницу как HTML. Лимиты повторяют app/schemas.py,
 // но проверка на клиенте лишь подсказка, решает сервер.
@@ -57,13 +57,6 @@
     ["work", "Работа"],
     ["project", "Проект"],
   ];
-  // В порядке разделов на странице.
-  var SECTIONS = [
-    { key: "me", id: "me-section", nav: "О себе" },
-    { key: "projects", id: "projects-section", nav: "Проекты" },
-    { key: "theme", id: "theme-section", nav: "Тема" },
-    { key: "users", id: "users-section", nav: "Пользователи" },
-  ];
   var DETAILS = {
     "invalid about": "Имя обязательно.",
     "invalid text": "Обязательное текстовое поле пустое или в нём не текст.",
@@ -82,7 +75,7 @@
   };
 
   var checks = new WeakMap();
-  var dirty = new Set();
+  var userDirty = false;
   var uid = 0;
 
   // --- DOM ------------------------------------------------------------------------
@@ -157,6 +150,9 @@
       var fn = checks.get(input);
       var off = input.matches(":disabled");
       var message = fn && !off ? fn(input.value.trim()) || "" : "";
+      if (!off && input.required && !input.value.trim() && input.type !== "password") {
+        message = "Заполни это поле.";
+      }
       input.setCustomValidity(message);
       if (message || (!off && !input.checkValidity())) {
         input.setAttribute("aria-invalid", "true");
@@ -196,6 +192,13 @@
       input,
       hint,
     ]);
+    if (o.multiline) {
+      var count = el("span", { className: "count" });
+      function updateCount() { count.textContent = input.value.length + " / " + o.max; }
+      input.addEventListener("input", updateCount);
+      updateCount();
+      node.append(count);
+    }
     return { node: node, input: input };
   }
 
@@ -215,7 +218,10 @@
       rows: o.rows,
       lang: "en",
     });
-    return el("div", { className: "pair" }, [ru.node, en.node]);
+    ru.node.dataset.translation = "ru";
+    en.node.dataset.translation = "en";
+    en.input.placeholder = "Без перевода показывается русский текст";
+    return el("div", { className: "translations" }, [ru.node, en.node]);
   }
 
   function checkbox(label, obj, key, onChange) {
@@ -273,6 +279,7 @@
   // Список с добавлением, удалением и, по желанию, перестановкой.
   function listEditor(opts) {
     var items = opts.items;
+    var collapsed = new WeakSet(opts.collapsible ? items.slice(1) : []);
     var listNode = el("ol", { className: "items" });
     var counter = el("span", { className: "items-count", "aria-live": "polite" });
     var addBtn = button(opts.addLabel, {
@@ -296,6 +303,7 @@
     }
 
     function remove(index) {
+      if (!window.confirm("Удалить запись «" + opts.itemLabel(index) + "»?")) return;
       items.splice(index, 1);
       render({ add: true });
     }
@@ -304,6 +312,14 @@
       listNode.replaceChildren();
       items.forEach(function (item, index) {
         var name = opts.itemLabel(index);
+        var caption = el("legend");
+        var titleNode = opts.collapsible ? button("", { className: "fold" }) : caption;
+        function syncCaption() {
+          var title = item.name || (item.title && (item.title.ru || item.title.en || item.title));
+          titleNode.textContent = String(index + 1).padStart(2, "0") + "   " +
+            (typeof title === "string" && title.trim() ? title : name);
+        }
+        syncCaption();
         var tools = el("div", { className: "item-tools" });
         if (opts.movable) {
           tools.append(
@@ -333,9 +349,21 @@
           })
         );
         var body = el("div", { className: "item-body" }, opts.renderItem(item, index));
+        body.addEventListener("input", syncCaption);
+        if (opts.collapsible) {
+          caption.append(titleNode);
+          function fold(hide) {
+            body.hidden = hide;
+            titleNode.setAttribute("aria-expanded", String(!hide));
+            if (hide) collapsed.add(item);
+            else collapsed.delete(item);
+          }
+          fold(collapsed.has(item));
+          titleNode.addEventListener("click", () => fold(!body.hidden));
+        }
         listNode.append(
           el("li", { className: "item" }, [
-            el("fieldset", null, [el("legend", { text: name }), body, tools]),
+            el("fieldset", null, [caption, tools, body]),
           ])
         );
       });
@@ -459,13 +487,6 @@
     return { status: response.status, data: data };
   }
 
-  function toLogin() {
-    dirty.clear();
-    window.setTimeout(function () {
-      window.location.assign(LOGIN_URL);
-    }, 1200);
-  }
-
   function errorText(result) {
     var detail = result.data && typeof result.data.detail === "string" ? result.data.detail : "";
     switch (result.status) {
@@ -474,7 +495,7 @@
       case 400:
         return "Сервер не смог разобрать запрос.";
       case 401:
-        return "Сессия закончилась. Перевожу на страницу входа…";
+        return "Сессия закончилась. Войди снова и повтори действие.";
       case 403:
         return "Нет прав на это действие, или запрос ушёл не с адреса сайта.";
       case 409:
@@ -493,7 +514,7 @@
     }
   }
 
-  // Общая форма раздела: проверка, подтверждение, отправка, ответ сервера.
+  // Пользователи создаются отдельно от публикации страницы.
   function sectionForm(opts) {
     var status = el("p", { className: "form-status", "aria-live": "polite", hidden: true });
     var submit = button(opts.submitLabel || "Сохранить", { type: "submit", className: "btn is-primary" });
@@ -503,10 +524,10 @@
       el("div", { className: "form-actions" }, [submit, status])
     );
     form.addEventListener("input", function () {
-      dirty.add(opts.key);
+      userDirty = true;
     });
     form.addEventListener("change", function () {
-      dirty.add(opts.key);
+      userDirty = true;
     });
     form.addEventListener("submit", async function (event) {
       event.preventDefault();
@@ -521,22 +542,24 @@
         return;
       }
       submit.disabled = true;
+      form.querySelector(".form-fields").inert = true;
       setStatus(status, "Сохраняю…");
       var result = await api(opts.method, opts.path, payload);
       submit.disabled = false;
+      form.querySelector(".form-fields").inert = false;
       // Для формы пользователя: пароль уходит один раз и в DOM не остаётся.
       if (opts.after) {
         opts.after();
       }
       if (result.status === 200 || result.status === 201) {
-        dirty.delete(opts.key);
+        userDirty = false;
         var message = opts.done(result.data);
         setStatus(status, message || "Сохранено.", "ok");
         return;
       }
       setStatus(status, errorText(result), "error");
       if (result.status === 401) {
-        toLogin();
+        fail(errorText(result), result.status);
       }
     });
     return { form: form, status: status };
@@ -547,15 +570,9 @@
     slot.replaceChildren(node);
   }
 
-  function markDirty(key) {
-    return function () {
-      dirty.add(key);
-    };
-  }
-
   // --- О себе ----------------------------------------------------------------------
 
-  function renderMe(data, note) {
+  function renderMe(data) {
     var source = data && typeof data === "object" ? data : {};
     var playing = source.now_playing && typeof source.now_playing === "object" ? source.now_playing : null;
     var model = {
@@ -602,7 +619,7 @@
         return { name: "", url: "https://" };
       },
       movable: true,
-      onChange: markDirty("me"),
+      onChange: changed,
       renderItem: function (item) {
         return [
           field("Название", item, "name", { max: LIMITS.label, required: true }).node,
@@ -619,6 +636,7 @@
 
     var timeline = listEditor({
       items: model.timeline,
+      collapsible: true,
       max: LIMITS.timeline,
       addLabel: "Добавить событие",
       itemLabel: function (index) {
@@ -635,7 +653,7 @@
         };
       },
       movable: true,
-      onChange: markDirty("me"),
+      onChange: changed,
       renderItem: function (item) {
         var end = field("Конец", item, "end", {
           max: LIMITS.date,
@@ -690,7 +708,7 @@
         return { name: "", kind: "tool" };
       },
       movable: true,
-      onChange: markDirty("me"),
+      onChange: changed,
       renderItem: function (item) {
         return [
           el("div", { className: "pair is-skill" }, [
@@ -734,73 +752,50 @@
       player.disabled = !on;
     });
 
-    var section = sectionForm({
-      key: "me",
-      label: "О себе",
-      method: "PUT",
-      path: "/me",
-      confirm: "Сохранить раздел «О себе»? Он заменится целиком.",
-      fields: [
-        el("div", { className: "group" }, [
-          field("Имя", model, "name", { max: LIMITS.name, required: true }).node,
-          pair("Подзаголовок", model.headline, { max: LIMITS.headline }),
-          pair("О себе", model.about, { max: LIMITS.about, multiline: true, rows: 6 }),
-        ]),
-        el("div", { className: "group" }, [el("h3", { text: "Ссылки" }), socials]),
-        el("div", { className: "group" }, [el("h3", { text: "Таймлайн" }), timeline]),
-        el("div", { className: "group" }, [
-          el("h3", { text: "Стек" }),
-          el("p", {
-            className: "field-hint",
-            text: "Пустой список — главная соберёт стек из проектов. Порядок здесь — порядок на сайте.",
-          }),
-          skills,
-        ]),
-        el("div", { className: "group" }, [el("h3", { text: "Сейчас играет" }), playerToggle.node, player]),
-      ],
-      collect: function () {
-        return {
-          name: model.name.trim(),
-          headline: trimLoc(model.headline),
-          about: trimLoc(model.about),
-          socials: model.socials.map(function (item) {
-            return { name: item.name.trim(), url: item.url.trim() };
-          }),
-          skills: model.skills.map(function (item) {
-            return { name: item.name.trim(), kind: item.kind };
-          }),
-          timeline: model.timeline.map(function (item) {
-            return {
-              start: item.start.trim(),
-              end: item.present ? null : item.end.trim() || null,
-              title: trimLoc(item.title),
-              place: trimLoc(item.place),
-              kind: item.kind,
-            };
-          }),
-          now_playing: model.playing.on
-            ? {
-                title: model.playing.title.trim(),
-                artist: model.playing.artist.trim(),
-                src: model.playing.src.trim(),
-                cover: model.playing.cover.trim() || null,
-              }
-            : null,
-        };
-      },
-      done: function (saved) {
-        renderMe(saved, "Сохранено. Главная покажет изменения после обновления страницы.");
-      },
-    });
-    if (note) {
-      setStatus(section.status, note, "ok");
-    }
-    mount("me-section", section.form);
+    mountPanel("profile", [
+      field("Имя", model, "name", { max: LIMITS.name, required: true }).node,
+      pair("Подзаголовок", model.headline, { max: LIMITS.headline }),
+      pair("О себе", model.about, { max: LIMITS.about, multiline: true, rows: 7 }),
+    ]);
+    mountPanel("socials", [socials]);
+    mountPanel("timeline", [timeline]);
+    mountPanel("skills", [skills]);
+    mountPanel("player", [playerToggle.node, player]);
+    return function () {
+      return {
+        name: model.name.trim(),
+        headline: trimLoc(model.headline),
+        about: trimLoc(model.about),
+        socials: model.socials.map(function (item) {
+          return { name: item.name.trim(), url: item.url.trim() };
+        }),
+        skills: model.skills.map(function (item) {
+          return { name: item.name.trim(), kind: item.kind };
+        }),
+        timeline: model.timeline.map(function (item) {
+          return {
+            start: item.start.trim(),
+            end: item.present ? null : item.end.trim() || null,
+            title: trimLoc(item.title),
+            place: trimLoc(item.place),
+            kind: item.kind,
+          };
+        }),
+        now_playing: model.playing.on
+          ? {
+              title: model.playing.title.trim(),
+              artist: model.playing.artist.trim(),
+              src: model.playing.src.trim(),
+              cover: model.playing.cover.trim() || null,
+            }
+          : null,
+      };
+    };
   }
 
   // --- Проекты ---------------------------------------------------------------------
 
-  function renderProjects(data, note) {
+  function renderProjects(data) {
     var list = data && Array.isArray(data.projects) ? data.projects : [];
     var model = list.map(function (raw) {
       var item = raw && typeof raw === "object" ? raw : {};
@@ -808,6 +803,7 @@
         slug: str(item.slug),
         title: str(item.title),
         description: loc(item.description),
+        originalStack: item.stack,
         stack: (Array.isArray(item.stack) ? item.stack : []).filter(function (part) {
           return typeof part === "string";
         }).join(", "),
@@ -819,6 +815,7 @@
 
     var projects = listEditor({
       items: model,
+      collapsible: true,
       max: LIMITS.projects,
       addLabel: "Добавить проект",
       itemLabel: function (index) {
@@ -828,7 +825,7 @@
         return { slug: "", title: "", description: { ru: "", en: "" }, stack: "", links: [] };
       },
       movable: true,
-      onChange: markDirty("projects"),
+      onChange: changed,
       renderItem: function (item) {
         var links = listEditor({
           items: item.links,
@@ -840,8 +837,8 @@
           create: function () {
             return { name: "", url: "https://" };
           },
-          movable: false,
-          onChange: markDirty("projects"),
+          movable: true,
+          onChange: changed,
           renderItem: function (link) {
             return [
               field("Название", link, "name", { max: LIMITS.label, required: true }).node,
@@ -868,7 +865,7 @@
           field("Стек", item, "stack", {
             max: (LIMITS.stackItem + 2) * LIMITS.stack,
             spellcheck: false,
-            check: checkStack,
+            check: (value) => item.originalStack?.join(", ") === value ? "" : checkStack(value),
             hint: "Через запятую: FastAPI, nginx, Postgres.",
             wide: true,
           }).node,
@@ -877,36 +874,23 @@
       },
     });
 
-    var section = sectionForm({
-      key: "projects",
-      label: "Проекты",
-      method: "PUT",
-      path: "/projects",
-      confirm: "Сохранить список проектов? Он заменится целиком.",
-      fields: [projects],
-      collect: function () {
-        return {
-          projects: model.map(function (item) {
-            return {
-              slug: item.slug.trim(),
-              title: item.title.trim(),
-              description: trimLoc(item.description),
-              stack: splitStack(item.stack),
-              links: item.links.map(function (link) {
-                return { name: link.name.trim(), url: link.url.trim() };
-              }),
-            };
-          }),
-        };
-      },
-      done: function (saved) {
-        renderProjects(saved, "Сохранено. Главная покажет изменения после обновления страницы.");
-      },
-    });
-    if (note) {
-      setStatus(section.status, note, "ok");
-    }
-    mount("projects-section", section.form);
+    mountPanel("projects", [projects]);
+    return function () {
+      return {
+        projects: model.map(function (item) {
+          return {
+            slug: item.slug.trim(),
+            title: item.title.trim(),
+            description: trimLoc(item.description),
+            stack: item.originalStack?.join(", ") === item.stack
+              ? item.originalStack : splitStack(item.stack),
+            links: item.links.map(function (link) {
+              return { name: link.name.trim(), url: link.url.trim() };
+            }),
+          };
+        }),
+      };
+    };
   }
 
   // --- Тема ------------------------------------------------------------------------
@@ -919,7 +903,7 @@
     return /^#[0-9a-f]{6}$/.test(v) ? v : "#000000";
   }
 
-  function renderTheme(data, note) {
+  function renderTheme(data) {
     var source = data && typeof data === "object" ? data : {};
     var model = {};
     MODES.forEach(function (mode) {
@@ -934,18 +918,6 @@
 
     var columns = MODES.map(function (mode) {
       var colors = model[mode[0]].colors;
-      var preview = el("div", { className: "theme-preview", "aria-hidden": "true" }, [
-        el("p", { className: "pv-title", text: "koppaO" }),
-        el("p", { className: "pv-muted", text: "Второстепенный текст" }),
-        el("div", { className: "pv-panel" }, [el("span", { className: "pv-signal", text: "акцент" })]),
-      ]);
-      function paint() {
-        COLOR_KEYS.forEach(function (key) {
-          if (COLOR.test(colors[key])) {
-            preview.style.setProperty(key, colors[key]);
-          }
-        });
-      }
       var rows = COLOR_KEYS.map(function (key) {
         var labelId = nextId("color");
         var picker = el("input", {
@@ -970,47 +942,25 @@
           text.value = colors[key];
           text.setCustomValidity("");
           text.removeAttribute("aria-invalid");
-          paint();
         });
         text.addEventListener("input", function () {
           colors[key] = text.value.trim().toLowerCase();
           if (COLOR.test(colors[key])) {
             picker.value = longHex(colors[key]);
-            paint();
           }
         });
         return el("div", { className: "color-row" }, [
-          el("span", { className: "field-label", id: labelId, text: COLOR_NAMES[key] + " " + key }),
+          el("span", { className: "field-label", id: labelId, text: COLOR_NAMES[key] }),
           picker,
           text,
         ]);
       });
-      paint();
-      return el("fieldset", { className: "theme-col" }, [el("legend", { text: mode[1] })].concat(rows, [preview]));
+
+      return el("fieldset", { className: "theme-col" }, [el("legend", { text: mode[1] })].concat(rows));
     });
 
-    var section = sectionForm({
-      key: "theme",
-      label: "Тема",
-      method: "PUT",
-      path: "/theme",
-      confirm: "Сохранить цвета обеих тем?",
-      fields: [el("div", { className: "theme-grid" }, columns)],
-      collect: function () {
-        var body = {};
-        MODES.forEach(function (mode) {
-          body[mode[0]] = { colors: Object.assign({}, model[mode[0]].colors) };
-        });
-        return body;
-      },
-      done: function (saved) {
-        renderTheme(saved, "Сохранено. Новые цвета применятся после обновления страницы.");
-      },
-    });
-    if (note) {
-      setStatus(section.status, note, "ok");
-    }
-    mount("theme-section", section.form);
+    mountPanel("theme", columns);
+    return function () { return model; };
   }
 
   // --- Пользователи ----------------------------------------------------------------
@@ -1073,96 +1023,367 @@
     mount("users-section", section.form);
   }
 
-  // --- Старт -----------------------------------------------------------------------
+  // --- Навигация и публикация ------------------------------------------------------
 
-  var globalStatus = document.getElementById("status");
-
-  function fail(message) {
-    setStatus(globalStatus, message, "error");
+  const $ = (selector) => document.querySelector(selector);
+  const fields = $("#fields");
+  const frame = $("#preview iframe");
+  const publish = $("#publish");
+  const discard = $("#discard");
+  const endpoint = "/admin/content";
+  const sections = [
+    ["profile", "Профиль", "Имя общее для двух языков. Подзаголовок и текст о себе можно перевести.", "user"],
+    ["projects", "Проекты", "Первый проект будет главным. Стрелки меняют порядок на сайте.", "box"],
+    ["socials", "Ссылки", "Где с тобой связаться и посмотреть твои работы.", "link"],
+    ["timeline", "Опыт", "Учёба, работа и проекты в порядке показа на сайте.", "time"],
+    ["skills", "Стек", "Если список пуст, технологии берутся из проектов.", "code"],
+    ["player", "Плеер", "Укажи пути к файлам из папки media на сайте.", "music"],
+    ["theme", "Палитра", "Выбери цвет или введи HEX. Переключатель над страницей меняет тему просмотра.", "palette"],
+    ["users", "Доступ", "Создание пользователя с существующей ролью действует сразу.", "lock"],
+  ];
+  const icons = {
+    user: "M16 8a4 4 0 1 1-8 0 4 4 0 1 1 8 0M4 21a8 7 0 0 1 16 0",
+    box: "M3 7l9-5 9 5v10l-9 5-9-5zM3 7l9 5 9-5M12 12v10M8 4.3l9 5",
+    link: "M10 14l4-4M8 10l-3 3a4.25 4.25 0 0 0 6 6l3-3M10 8l3-3a4.25 4.25 0 0 1 6 6l-3 3",
+    time: "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 7v5l3 2",
+    code: "M7 7l-5 5 5 5M17 7l5 5-5 5M14 4l-4 16",
+    music: "M9 17V5l11-2v12M9 17a3 3 0 1 1-6 0 3 3 0 1 1 6 0M20 15a3 3 0 1 1-6 0 3 3 0 1 1 6 0",
+    palette: "M12 21a9 9 0 1 1 9-9q0 3-4 3h-2q-2 0-1 3t-2 3M7 11h1M10 7h1M15 8h1",
+    lock: "M5 10h14v11H5zM8 10V7a4 4 0 0 1 8 0v3M12 14v3",
+    moon: "M21 14A9 9 0 0 1 10 3a9 9 0 1 0 11 11Z",
+    exit: "M10 4H4v16h6M10 12h11m-5-5 5 5-5 5",
+    eye: "M2 12Q12 -3 22 12Q12 27 2 12ZM15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0",
+    undo: "M4 4v7h7M4 11a8 8 0 1 1 2 8",
+    upload: "M12 16V3m-6 6 6-6 6 6M4 16v5h16v-5",
+    desktop: "M2 4h20v13H2zM12 17v4M8 21h8",
+    phone: "M6 2h12v20H6zM11 18h2",
+    expand: "M4 9V4h5M15 4h5v5M4 15v5h5M15 20h5v-5",
+    close: "M6 6l12 12M6 18 18 6",
+  };
+  function addIcon(node) {
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    const path = document.createElementNS(svg.namespaceURI, "path");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("aria-hidden", "true");
+    path.setAttribute("d", icons[node.dataset.icon]);
+    svg.append(path);
+    node.prepend(svg);
   }
 
-  async function loadSection(key, render) {
-    var result = await api("GET", "/" + key);
-    if (result.status === 200) {
-      render(result.data);
+  let saved, readMe, readProjects, readTheme, active, available;
+  let lang = "ru";
+  let mode = window.aboutmeTheme.get();
+  let phone = matchMedia("(max-width: 690px)").matches;
+  let checking = false;
+  let projectIndex = 0;
+  let pending = false;
+  let ready = false;
+  let previewTimer;
+  const edits = new Set();
+
+  function mountPanel(key, nodes) {
+    fields.append(el("div", { className: "group", "data-panel": key, hidden: true }, nodes));
+  }
+
+  function build(content) {
+    saved = content;
+    projectIndex = 0;
+    fields.replaceChildren();
+    readMe = readProjects = readTheme = null;
+    if (available.has("profile")) readMe = renderMe(saved.about);
+    if (available.has("projects")) readProjects = renderProjects(saved.projects);
+    if (available.has("theme")) readTheme = renderTheme(saved.theme);
+    changed();
+  }
+
+  function draft() {
+    return {
+      about: readMe ? readMe() : saved.about,
+      projects: readProjects ? readProjects() : saved.projects,
+      theme: readTheme ? readTheme() : saved.theme,
+      revision: saved.revision,
+    };
+  }
+
+  // JSONB может вернуть ключи объектов в другом порядке.
+  const stable = (_, value) => value && typeof value === "object" && !Array.isArray(value)
+    ? Object.fromEntries(Object.keys(value).sort().map((k) => [k, value[k]])) : value;
+
+  function changed() {
+    const next = draft();
+    if (projectIndex >= next.projects.projects.length) projectIndex = 0;
+    if (checking) {
+      runChecks(fields);
+      if (!fields.querySelector("input:invalid, textarea:invalid, select:invalid")) fail("");
+    }
+    edits.clear();
+    for (const [key, node] of available) {
+      if (key === "users") continue;
+      const part = (data) => {
+        if (key === "profile") return [data.about.name, data.about.headline, data.about.about];
+        if (key === "projects" || key === "theme") return data[key];
+        return data.about[key === "player" ? "now_playing" : key];
+      };
+      const dirty = JSON.stringify(part(next), stable) !== JSON.stringify(part(saved), stable);
+      if (dirty) edits.add(key);
+      node.classList.toggle("edited", dirty);
+    }
+    publish.disabled = discard.disabled = pending || !edits.size;
+    $("#state").textContent = edits.size ? "Есть правки" : "На сайте";
+    $("#state").classList.toggle("modified", !!edits.size);
+    clearTimeout(previewTimer);
+    previewTimer = setTimeout(sendPreview, 100);
+  }
+
+  function sendPreview() {
+    if (!ready || !saved || !active || active === "users") return;
+    const { about, projects, theme } = draft();
+    frame.contentWindow.postMessage({
+      type: "portfolio-preview", about, projects, theme, lang, mode, section: active, projectIndex,
+    }, location.origin);
+  }
+
+  function fit() {
+    const canvas = $(".canvas");
+    if (!canvas.clientWidth) return;
+    const width = phone ? 390 : 1120;
+    const scale = Math.min(1, canvas.clientWidth / width);
+    frame.style.width = width + "px";
+    frame.style.height = Math.min(phone ? 844 : Infinity, canvas.clientHeight / scale) + "px";
+    frame.style.transform = "scale(" + scale + ")";
+  }
+
+  function setMode(value) {
+    mode = value;
+    $("#mode").setAttribute("aria-pressed", String(mode === "dark"));
+    sendPreview();
+  }
+
+  function selectLanguage(value) {
+    lang = value;
+    fields.dataset.lang = lang;
+    document.querySelectorAll("[data-lang][aria-pressed]").forEach((btn) => {
+      btn.setAttribute("aria-pressed", String(btn.dataset.lang === lang));
+    });
+    sendPreview();
+  }
+
+  function show(key) {
+    if (!available.has(key)) return;
+    active = key;
+    for (const [id, btn] of available) {
+      if (id === key) btn.setAttribute("aria-current", "page");
+      else btn.removeAttribute("aria-current");
+    }
+    const [, title, help] = sections.find(([id]) => id === key);
+    $("#heading").textContent = title;
+    $("#help").textContent = help;
+    fields.querySelectorAll("[data-panel]").forEach((panel) => {
+      panel.hidden = panel.dataset.panel !== key;
+    });
+    $("#users-section").hidden = key !== "users";
+    $("#languages").hidden = $("#show-preview").hidden = key === "users";
+    $("#preview").hidden = key === "users";
+    $("#main").scrollTop = 0;
+    available.get(key).scrollIntoView({ block: "nearest", inline: "nearest" });
+    sendPreview();
+  }
+
+  function fail(message, code) {
+    checking = code === "validation";
+    $("#notice").hidden = !message;
+    $("#status").textContent = message;
+    $("#login-again").hidden = code !== 401;
+    $("#reload").hidden = code !== 409 && !!saved;
+    $("#export").hidden = checking || !edits.size;
+    if (code === 401) {
+      ready = false;
+      frame.removeAttribute("src");
+    }
+  }
+
+  function validate() {
+    runChecks(fields);
+    const invalid = fields.querySelector("input:invalid, textarea:invalid, select:invalid");
+    if (!invalid) return true;
+    const translation = invalid.closest("[data-translation]");
+    if (translation) selectLanguage(translation.dataset.translation);
+    show(invalid.closest("[data-panel]").dataset.panel);
+    expand(false);
+    const closed = invalid.closest(".item-body[hidden]");
+    if (closed) closed.parentElement.querySelector(".fold").click();
+    invalid.focus();
+    invalid.reportValidity();
+    fail("Проверь отмеченные поля в разделе «" + $("#heading").textContent + "».", "validation");
+    return false;
+  }
+
+  async function save() {
+    if (publish.disabled || !validate()) return;
+    pending = fields.inert = true;
+    publish.disabled = discard.disabled = $("#logout").disabled = true;
+    $("#state").textContent = "Публикую…";
+    fail("");
+    const result = await api("PUT", endpoint, draft());
+    pending = fields.inert = $("#logout").disabled = false;
+    if (result.status === 200 && result.data) {
+      build(result.data);
+      show(active);
+      $("#state").textContent = "Опубликовано";
+      if (!frame.hasAttribute("src")) frame.src = "/?preview=1";
       return;
     }
-    mount(
-      key + "-section",
-      el("p", { className: "form-status is-error", text: "Не удалось загрузить данные. " + errorText(result) })
-    );
+    changed();
+    if (result.status === 409) {
+      fail("Страница уже изменилась. Скачай свои правки перед загрузкой новой версии.", 409);
+      return;
+    }
+    const detail = result.data?.detail;
+    if (result.status === 422 && detail?.section) {
+      const key = detail.section === "about" ? "profile" : detail.section;
+      show(key);
+      fail(DETAILS[detail.message] || "Проверь поля раздела.");
+      return;
+    }
+    fail(errorText(result), result.status);
+  }
+
+  function expand(on) {
+    document.body.classList.toggle("expanded", on);
+    if (on) $("#close").focus();
+    else if ($("#preview").contains(document.activeElement)) {
+      ($("#show-preview").offsetWidth ? $("#show-preview") : $("#expand")).focus();
+    }
+  }
+
+  function setupPreview() {
+    frame.addEventListener("load", () => {
+      ready = frame.hasAttribute("src") &&
+        frame.contentWindow.location.href === location.origin + "/?preview=1";
+      sendPreview();
+    });
+    frame.src = "/?preview=1";
+    new ResizeObserver(fit).observe($(".canvas"));
+    $("#mode").onclick = () => setMode(mode === "light" ? "dark" : "light");
+    setMode(mode);
+    for (const id of ["phone", "desktop"]) {
+      $("#" + id).onclick = () => {
+        phone = id === "phone";
+        $("#phone").setAttribute("aria-pressed", String(phone));
+        $("#desktop").setAttribute("aria-pressed", String(!phone));
+        fit();
+      };
+    }
+    $("#show-preview").onclick = $("#expand").onclick = () => expand(true);
+    $("#close").onclick = () => expand(false);
+    $("#languages").querySelectorAll("button").forEach((btn) => {
+      btn.onclick = () => selectLanguage(btn.dataset.lang);
+    });
+    if (phone) $("#phone").click();
+    selectLanguage(lang);
+  }
+
+  function unsaved() {
+    return edits.size || userDirty || pending;
   }
 
   async function main() {
-    var session = await api("GET", "/session");
+    $("#reload").onclick = () => location.reload();
+    const session = await api("GET", "/session");
     if (session.status === 401) {
       window.location.replace(LOGIN_URL);
       return;
     }
     if (session.status !== 200 || !session.data) {
-      document.getElementById("whoami").textContent = "Вход не подтверждён.";
-      fail(errorText(session));
+      $("#state").textContent = "Нет доступа";
+      fail(errorText(session), session.status);
       return;
     }
-    var who = typeof session.data.login === "string" ? session.data.login : "";
-    var resources = Array.isArray(session.data.resources) ? session.data.resources : [];
-    document.getElementById("whoami").textContent = "Вы вошли как " + who + ".";
+    $("#whoami").textContent = session.data.login;
+    $("#logout").onclick = async function () {
+      if (unsaved() && !window.confirm("Выйти и потерять несохранённые изменения?")) return;
+      this.disabled = true;
+      const result = await api("POST", "/logout");
+      this.disabled = false;
+      if (result.status === 200 || result.status === 401) {
+        edits.clear();
+        userDirty = false;
+        frame.removeAttribute("src");
+        location.replace("/");
+      } else fail(errorText(result));
+    };
 
-    var logout = document.getElementById("logout");
-    logout.hidden = false;
-    logout.addEventListener("click", async function () {
-      if (dirty.size && !window.confirm("Есть несохранённые изменения. Всё равно выйти?")) {
-        return;
-      }
-      logout.disabled = true;
-      var result = await api("POST", "/logout");
-      logout.disabled = false;
-      if (result.status === 200) {
-        dirty.clear();
-        window.location.replace("/");
-        return;
-      }
-      fail("Выйти не получилось. " + errorText(result));
-    });
-
-    var nav = document.getElementById("admin-nav");
-    var visible = SECTIONS.filter(function (section) {
-      return resources.indexOf(section.key) >= 0;
-    });
-    if (!visible.length) {
+    available = new Map();
+    for (const [key, title, , icon] of sections) {
+      const resource = ["projects", "theme", "users"].includes(key) ? key : "me";
+      if (!session.data.resources.includes(resource)) continue;
+      const btn = el("button", {
+        text: title, "data-icon": icon, "data-key": key, onclick: () => show(key),
+      });
+      available.set(key, btn);
+      $("#admin-nav").append(btn);
+    }
+    document.querySelectorAll("[data-icon]").forEach(addIcon);
+    if (available.has("users")) renderUsers();
+    const canEdit = [...available.keys()].some((key) => key !== "users");
+    $("#state").textContent = "";
+    $(".workspace").hidden = false;
+    if (!available.size) {
       fail("У этой роли нет разделов для правки.");
       return;
     }
-    visible.forEach(function (section) {
-      nav.append(el("a", { href: "#" + section.id, text: section.nav }));
-      document.getElementById(section.id).hidden = false;
-    });
-
-    var loads = [];
-    if (resources.indexOf("me") >= 0) {
-      loads.push(loadSection("me", renderMe));
+    if (canEdit) {
+      const result = await api("GET", endpoint);
+      if (result.status !== 200 || !result.data) {
+        fail(errorText(result), result.status);
+        if (available.has("users")) show("users");
+        return;
+      }
+      build(result.data);
+      setupPreview();
+      publish.hidden = discard.hidden = false;
+      publish.onclick = save;
+      discard.onclick = () => {
+        if (!window.confirm("Отменить все правки страницы с последней публикации?")) return;
+        build(saved);
+        show(active);
+        fail("");
+      };
+      $("#export").onclick = () => {
+        const file = new Blob([JSON.stringify(draft(), null, 2)], { type: "application/json" });
+        const url = URL.createObjectURL(file);
+        el("a", { href: url, download: "portfolio-draft.json" }).click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      };
+      fields.addEventListener("input", changed);
+      fields.addEventListener("change", changed);
+      fields.addEventListener("focusin", (event) => {
+        const project = event.target.closest('[data-panel="projects"] > .list > .items > li');
+        if (project) {
+          const index = Array.from(project.parentElement.children).indexOf(project);
+          if (index !== projectIndex) {
+            projectIndex = index;
+            sendPreview();
+          }
+        }
+        const column = event.target.closest(".theme-col");
+        if (column) setMode(column === fields.querySelector(".theme-col") ? "light" : "dark");
+      });
     }
-    if (resources.indexOf("projects") >= 0) {
-      loads.push(loadSection("projects", renderProjects));
-    }
-    if (resources.indexOf("theme") >= 0) {
-      loads.push(loadSection("theme", renderTheme));
-    }
-    if (resources.indexOf("users") >= 0) {
-      renderUsers();
-    }
-    await Promise.all(loads);
+    show(available.keys().next().value);
   }
 
-  window.addEventListener("beforeunload", function (event) {
-    if (dirty.size) {
+  window.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") expand(false);
+  });
+  window.addEventListener("beforeunload", (event) => {
+    if (unsaved()) {
       event.preventDefault();
       event.returnValue = "";
     }
   });
-
-  main().catch(function (err) {
-    fail("Админка не загрузилась. Обнови страницу.");
+  main().catch((err) => {
+    fail("Редактор не загрузился. Обнови страницу.");
     console.error(err);
   });
 })();

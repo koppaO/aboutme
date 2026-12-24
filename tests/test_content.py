@@ -1,10 +1,12 @@
 import json
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 
 import pytest
 from fastapi.testclient import TestClient
 
 from app import db, schemas
-from app.content import load, seed_theme
+from app.content import PREVIOUS_DEFAULT_THEME, load, seed_theme
 from app.main import app
 
 client = TestClient(app)
@@ -32,7 +34,6 @@ def reset_seed() -> None:
 
 def _store_raw(column: str, value) -> None:
     db._memory[column] = value
-    db._cache.clear()
 
 
 def test_me_returns_about_file() -> None:
@@ -61,6 +62,24 @@ def test_projects_returns_projects_file() -> None:
     assert body == schemas.parse_projects(load("projects.json"))
     assert body["projects"][0]["slug"] == "aboutme"
     assert set(body["projects"][0]["description"]) == {"ru", "en"}
+
+
+def test_concurrent_publications_cannot_overwrite_each_other() -> None:
+    original = db.get_content()
+    start = Barrier(2, timeout=5)
+
+    def publish(name):
+        draft = {**original, "about": {**original["about"], "name": name}}
+        start.wait()
+        try:
+            return db.put_content(draft, ["me"])
+        except db.ContentConflict:
+            return None
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(publish, ["Анна", "Борис"]))
+    assert results.count(None) == 1
+    assert db.get_content() in results
 
 
 def test_theme_returns_default() -> None:
@@ -134,6 +153,7 @@ class _FakeConn:
     "stored",
     [
         LEGACY_THEME,
+        PREVIOUS_DEFAULT_THEME,
         {**seed_theme(), "sun": {"top": 0, "right": 0, "size": 1}},
         {"light": seed_theme()["light"]},
         "not a theme",
@@ -145,6 +165,14 @@ def test_startup_replaces_legacy_theme(stored) -> None:
     assert len(conn.updates) == 1
     assert conn.updates[0][1] == db.SITE_ROW_ID
     assert conn.theme == seed_theme()
+
+
+def test_startup_preserves_customized_previous_palette() -> None:
+    custom = json.loads(json.dumps(PREVIOUS_DEFAULT_THEME))
+    custom["light"]["colors"]["--ink"] = "#141414"
+    conn = _FakeConn(custom)
+    db._upgrade_legacy_theme(conn)
+    assert conn.updates == []
 
 
 def test_startup_keeps_current_theme() -> None:

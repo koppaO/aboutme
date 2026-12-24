@@ -22,12 +22,12 @@ const MATTER_SRC = "/vendor/matter-0.20.0.min.js";
 const MEDIA_PATH = /^\/media\/[A-Za-z0-9._-]+$/;
 
 const I18N = window.aboutmeI18n;
+const previewMode = Boolean(window.aboutmeTheme?.preview);
 const t = (key, vars) => I18N.t(key, vars);
 const pick = (value) => I18N.pick(value);
 
 const motionQuery = window.matchMedia("(prefers-reduced-motion: reduce)");
 const wideQuery = window.matchMedia("(min-width: 900px)");
-const bootStarted = performance.now();
 
 let meData = null;
 let projectsData = null;
@@ -162,14 +162,11 @@ function rainbow(hue, alpha = 1) {
 // --- Загрузка ------------------------------------------------------------------
 
 function finishBoot() {
-  const wait = calm() ? 0 : Math.max(0, 900 - (performance.now() - bootStarted));
-  window.setTimeout(() => {
-    document.body.classList.add("is-ready");
-    const preloader = document.getElementById("preloader");
-    if (preloader) {
-      window.setTimeout(() => preloader.remove(), calm() ? 0 : 450);
-    }
-  }, wait);
+  document.body.classList.add("is-ready");
+  const preloader = document.getElementById("preloader");
+  if (preloader) {
+    window.setTimeout(() => preloader.remove(), calm() || previewMode ? 0 : 200);
+  }
 }
 
 // --- О себе, плеер, таймлайн --------------------------------------------------
@@ -177,9 +174,12 @@ function finishBoot() {
 function linkAnchor(link) {
   const anchor = el("a", null, link.name);
   const href = safeUrl(link.url);
-  if (href) {
+  if (href && !previewMode) {
     anchor.href = href;
   }
+  const mark = el("span", "external", "↗");
+  mark.setAttribute("aria-hidden", "true");
+  anchor.append(mark);
   anchor.rel = "noopener noreferrer";
   anchor.target = "_blank";
   return anchor;
@@ -190,19 +190,27 @@ function renderMe(me) {
   document.title = name || "koppaO";
   const heading = document.getElementById("name");
   heading.textContent = name;
+  heading.classList.toggle("long-name", name.length > 7);
+  document.getElementById("brand-name").textContent = document.title;
   document.getElementById("headline").textContent = pick(me.headline);
 
   const aboutText = pick(me.about);
   document.getElementById("about").textContent = aboutText;
 
+  const primary = document.getElementById("primary-social");
+  primary.replaceChildren();
   const socials = document.getElementById("socials");
   socials.replaceChildren();
-  for (const item of me.socials || []) {
+  for (const [index, item] of (me.socials || []).entries()) {
     const entry = el("li");
     const link = linkAnchor(item);
     link.rel = "me noopener noreferrer";
-    entry.append(link);
-    socials.append(entry);
+    if (index === 0) {
+      primary.append(link);
+    } else {
+      entry.append(link);
+      socials.append(entry);
+    }
   }
   document.getElementById("about-text").hidden = !aboutText && !socials.childElementCount;
 
@@ -374,9 +382,6 @@ function renderTimeline(raw) {
     entry.append(el("p", "tl-when", `${item.start} – ${end}`));
     const dot = el("span", "tl-dot");
     dot.setAttribute("aria-hidden", "true");
-    // Маркеры идут по кругу радуги от первого события к последнему.
-    dot.dataset.hue = String(Math.round((index / Math.max(items.length, 2)) * 300));
-    dot.style.setProperty("background", rainbow(Number(dot.dataset.hue)));
     entry.append(dot);
     entry.append(el("h3", "tl-title", pick(item.title)));
     const meta = timelineMeta(item);
@@ -388,16 +393,25 @@ function renderTimeline(raw) {
   section.hidden = false;
 }
 
-function recolorTimeline() {
-  for (const dot of document.querySelectorAll(".tl-dot")) {
-    dot.style.setProperty("background", rainbow(Number(dot.dataset.hue) || 0));
-  }
-}
-
 // --- Проекты --------------------------------------------------------------------
 
 function projectTitle(project) {
   return project.title || project.slug || t("project.fallback");
+}
+
+// Симметричная пиксельная метка зависит от slug и сохраняется при сортировке.
+function projectMark(project) {
+  const mark = el("span", "project-mark");
+  mark.setAttribute("aria-hidden", "true");
+  let seed = 0;
+  for (const char of project.slug || projectTitle(project)) {
+    seed = (seed * 31 + char.charCodeAt(0)) >>> 0;
+  }
+  for (let i = 0; i < 15; i++) {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    mark.append(el("span", seed >>> 31 ? "filled" : ""));
+  }
+  return mark;
 }
 
 function fillProject(target, project) {
@@ -408,7 +422,9 @@ function fillProject(target, project) {
   if (project.stack?.length) {
     const stack = el("ul", "stack");
     for (const item of project.stack) {
-      stack.append(el("li", null, item));
+      const tech = el("li", null, item);
+      paintChip(tech, guessKind(item));
+      stack.append(tech);
     }
     target.append(stack);
   }
@@ -462,10 +478,12 @@ function bindStrip(strip) {
     node.style.transform = `translate3d(${x}px, 0, 0)`;
   }
 
-  strip.addEventListener("aboutme:reset", () => {
-    x = 0;
+  function reset() {
+    const card = previewMode && track()?.children[selectedProject];
+    x = card ? -card.offsetLeft : 0;
     apply();
-  });
+  }
+  strip.addEventListener("aboutme:reset", reset);
 
   strip.addEventListener("pointerdown", (event) => {
     if (event.button !== 0) {
@@ -546,7 +564,7 @@ function bindStrip(strip) {
       apply();
     }
   });
-  window.addEventListener("resize", apply);
+  window.addEventListener("resize", previewMode ? reset : apply);
 }
 
 function renderProjects(payload) {
@@ -554,15 +572,26 @@ function renderProjects(payload) {
   const index = document.getElementById("project-index");
   const strip = document.getElementById("project-strip");
   projectItems = Array.isArray(payload?.projects) ? payload.projects : [];
+  document.querySelector(".project-jump").hidden = !projectItems.length;
   if (!projectItems.length) {
     section.hidden = true;
     return;
   }
 
+  const single = projectItems.length === 1;
+  section.classList.toggle("is-single", single);
+  section.hidden = false;
   index.replaceChildren();
   const track = el("div", "strip-track");
   projectItems.forEach((project, projectIndex) => {
     const item = el("li");
+    index.append(item);
+    if (single) {
+      const title = el("h3");
+      title.append(projectMark(project), projectTitle(project));
+      item.append(title);
+      return;
+    }
     const button = el("button", null, projectTitle(project));
     button.type = "button";
     button.setAttribute("aria-controls", "project-preview");
@@ -570,7 +599,6 @@ function renderProjects(payload) {
     button.addEventListener("focus", () => selectProject(projectIndex));
     button.addEventListener("click", () => selectProject(projectIndex));
     item.append(button);
-    index.append(item);
 
     const card = el("article", "card");
     card.append(el("h3", null, projectTitle(project)));
@@ -579,9 +607,8 @@ function renderProjects(payload) {
   });
 
   strip.replaceChildren(track);
-  strip.dispatchEvent(new Event("aboutme:reset"));
   selectProject(Math.min(selectedProject, projectItems.length - 1));
-  section.hidden = false;
+  strip.dispatchEvent(new Event("aboutme:reset"));
 }
 
 // --- Скиллы: капсулы на Matter.js -------------------------------------------
@@ -797,6 +824,31 @@ function mountPhysics(Matter, items) {
     return body;
   });
   Matter.Composite.add(engine.world, [...walls, ...bodies]);
+
+  // После первого падения у каждой капсулы появляется свой потолок.
+  // Коррекция после шага срабатывает и при броске сквозь стену за один кадр.
+  const inside = new Set();
+  const radii = bodies.map((body) => (body.bounds.max.x - body.bounds.min.x) / 2);
+  Matter.Events.on(engine, "afterUpdate", () => {
+    for (const [i, body] of bodies.entries()) {
+      const { x, y } = body.position;
+      const half = capsuleHeight / 2;
+      if (y >= half) inside.add(body);
+      if (!inside.has(body)) continue;
+      const radius = Math.min(width / 2, radii[i]);
+      const left = radius;
+      const right = width - radius;
+      const px = Math.max(left, Math.min(right, x));
+      const py = Math.max(half, Math.min(height - half, y));
+      if (px === x && py === y) continue;
+      const velocity = Matter.Body.getVelocity(body);
+      Matter.Body.setPosition(body, { x: px, y: py });
+      Matter.Body.setVelocity(body, {
+        x: (x - px) * velocity.x > 0 ? -velocity.x * 0.4 : velocity.x,
+        y: (y - py) * velocity.y > 0 ? -velocity.y * 0.4 : velocity.y,
+      });
+    }
+  });
 
   const mouse = Matter.Mouse.create(render.canvas);
   if (mouse.mousewheel) {
@@ -1105,7 +1157,7 @@ const TRAIL_POOL_MAX = 64;
 const TRAIL_LIFE = 420;
 const TRAIL_GAP = 40;
 const TRAIL_CHARS = "->+=<*&/#%";
-const TRAIL_PALETTE = ["#f73678", "#ff7a1a", "#f5c400", "#5fed83", "#19c3e6", "#583af7", "#ae85ff"];
+const TRAIL_PALETTE = ["#ea1d2c", "#ff6559", "#bd1023", "#ff4242"];
 // Клетки ложатся только внутрь этих блоков, сетка выровнена по их краям.
 const TRAIL_ZONES = [
   "#hero",
@@ -1559,8 +1611,8 @@ const COMMAND_LIBRARY = {
   },
   clips: {
     about: "cmd.clips",
-    run() {
-      window.location.assign("/clips.html");
+    run({ close }) {
+      if (scrollToSection("clips-section")) close();
     },
   },
   status: {
@@ -1837,9 +1889,10 @@ function rerender() {
   trailInvalidate();
 }
 
-window.addEventListener("aboutme:lang", rerender);
+if (!previewMode) {
+  window.addEventListener("aboutme:lang", rerender);
+}
 window.addEventListener("aboutme:theme", () => {
-  recolorTimeline();
   recolorPhysics();
 });
 
@@ -1851,18 +1904,218 @@ motionQuery.addEventListener("change", () => {
   syncSkills();
 });
 
+const navigation = Array.from(document.querySelectorAll('.nav a[href^="#"]'), (link) => ({
+  link,
+  section: document.getElementById(link.hash.slice(1)),
+}));
+
+function renderContent(me, projects) {
+  meData = me;
+  projectsData = projects;
+  renderMe(me);
+  renderProjects(projects);
+  skillItems = collectSkills(me, projectItems);
+  syncSkills();
+  for (const { link, section } of navigation) {
+    link.hidden = section.hidden;
+  }
+  trailInvalidate();
+}
+
+// Нативная прокрутка сохраняет свайпы, якоря и доступ к длинным разделам.
+function setupChapters() {
+  const root = document.documentElement;
+  const header = document.querySelector(".masthead");
+  const bar = document.querySelector(".chapter-bar");
+  const sections = Array.from(document.querySelectorAll("main > section"));
+  const advance = document.getElementById("advance");
+  const position = document.getElementById("position");
+  const number = (n) => String(n).padStart(2, "0");
+  let current;
+  let inset = 0;
+  let queued = false;
+
+  function update() {
+    queued = false;
+    const visible = sections.filter((section) => !section.hidden);
+    const center = (innerHeight + inset - bar.offsetHeight) / 2;
+    const index = visible.findIndex((section) => section.getBoundingClientRect().bottom > center);
+    const active = visible[index];
+    if (!active) return;
+    if (active !== current) {
+      root.classList.toggle("backwards", sections.indexOf(active) < sections.indexOf(current));
+      current?.classList.remove("in-view");
+      active.classList.add("in-view");
+      current = active;
+      for (const { link, section } of navigation) {
+        if (section === active) link.setAttribute("aria-current", "location");
+        else link.removeAttribute("aria-current");
+      }
+    }
+    const next = visible[index + 1];
+    const label = next ? next.querySelector("h2").textContent + " ↓" : t("footer.top");
+    if (advance.textContent !== label) {
+      advance.textContent = label;
+      if (!previewMode) advance.href = "#" + (next || visible[0]).id;
+    }
+    const count = number(index + 1) + " / " + number(visible.length);
+    if (position.textContent !== count) position.textContent = count;
+    bar.style.setProperty("--progress", (index + 1) / visible.length);
+  }
+
+  function schedule() {
+    if (!queued) requestAnimationFrame(update);
+    queued = true;
+  }
+
+  function measure() {
+    inset = header.offsetHeight;
+    root.style.setProperty("--top-space", inset + "px");
+    root.style.setProperty("--bottom-space", bar.offsetHeight + "px");
+    schedule();
+  }
+
+  const observer = new ResizeObserver(measure);
+  observer.observe(header);
+  observer.observe(bar);
+  sections.forEach((section) => observer.observe(section));
+  window.addEventListener("scroll", schedule, { passive: true });
+  window.addEventListener("aboutme:lang", schedule);
+  measure();
+  if (previewMode) {
+    bar.inert = true;
+    return;
+  }
+  root.classList.add("chapters");
+
+  function step(direction, wheel = false) {
+    if (!current) return false;
+    const box = current.getBoundingClientRect();
+    const bottom = innerHeight - bar.offsetHeight;
+    const space = direction > 0 ? box.bottom - bottom : inset - box.top;
+    const behavior = calm() ? "instant" : "smooth";
+    if (space > 2) {
+      // В длинном разделе колесо прокручивает текст с обычной скоростью.
+      if (wheel) return false;
+      const distance = Math.min(space, (bottom - inset) * 0.85);
+      window.scrollBy({ top: direction * distance, behavior });
+      return true;
+    }
+    const visible = sections.filter((section) => !section.hidden);
+    const target = visible[visible.indexOf(current) + direction];
+    if (!target) return false;
+    target.scrollIntoView({ block: direction > 0 ? "start" : "end", behavior });
+    return true;
+  }
+
+  // У трекпада после жеста есть инерция. До остановки не перелистываем второй раз.
+  let lastWheel = 0;
+  let lockedUntil = 0;
+  let distance = 0;
+  let gestureStart = 0;
+  window.addEventListener("wheel", (event) => {
+    if (event.defaultPrevented || event.ctrlKey || event.shiftKey || event.metaKey ||
+        Math.abs(event.deltaX) >= Math.abs(event.deltaY) ||
+        !document.getElementById("terminal").hidden || !current) return;
+    const now = performance.now();
+    const gap = now - lastWheel;
+    lastWheel = now;
+    if (gap > 140) distance = 0;
+    if (now < lockedUntil) {
+      if (gap < 140 && now - gestureStart < 800) lockedUntil = Math.max(lockedUntil, now + 140);
+      event.preventDefault();
+      return;
+    }
+    const direction = Math.sign(event.deltaY);
+    const box = current.getBoundingClientRect();
+    if (direction > 0 ? box.bottom > innerHeight - bar.offsetHeight + 2 : box.top < inset - 2) return;
+    event.preventDefault();
+    distance += event.deltaY * (event.deltaMode ? 30 : 1);
+    if (Math.abs(distance) < 24) return;
+    if (step(direction, true)) {
+      gestureStart = now;
+      lockedUntil = now + (calm() ? 150 : 520);
+    }
+    distance = 0;
+  }, { passive: false });
+
+  window.addEventListener("keydown", (event) => {
+    if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey ||
+        event.target.closest("input,textarea,select,[contenteditable],audio,video,[role=slider]") ||
+        !document.getElementById("terminal").hidden) return;
+    const direction = { ArrowDown: 1, ArrowUp: -1, PageDown: 1, PageUp: -1 }[event.key];
+    if (!direction) return;
+    event.preventDefault();
+    if (!event.repeat) step(direction);
+  });
+}
+
+
+function setupPreview() {
+  // В режиме редактора переходы и команды терминала выключены.
+  document.querySelector(".masthead").inert = true;
+  for (const link of document.querySelectorAll("a[href]")) {
+    link.removeAttribute("href");
+  }
+  const targets = {
+    profile: "hero",
+    socials: "about-section",
+    player: "about-section",
+    timeline: "timeline-section",
+    projects: "projects-section",
+    skills: "skills-section",
+    theme: "hero",
+  };
+  let lastSection;
+  window.addEventListener("message", (event) => {
+    const data = event.data;
+    if (event.origin !== location.origin || event.source !== window.parent || data?.type !== "portfolio-preview") {
+      return;
+    }
+    if (!data.about || !Array.isArray(data.projects?.projects)) {
+      return;
+    }
+    window.aboutmeTheme.preview(data.theme, data.mode);
+    I18N.set(data.lang);
+    // renderProjects выбирает эту запись и сдвигает ленту к ней на телефоне.
+    if (data.section === "projects" && Number.isInteger(data.projectIndex) &&
+        data.projectIndex >= 0 && data.projectIndex < data.projects.projects.length) {
+      selectedProject = data.projectIndex;
+    }
+    renderContent(data.about, data.projects);
+    if (!document.body.classList.contains("is-ready")) {
+      finishBoot();
+    }
+    // Ввод и выбор палитры не должны сбрасывать ручную прокрутку.
+    const firstLink = data.section === "socials" && (data.about.socials?.length || 0) <= 1;
+    const target = document.getElementById(firstLink ? "hero" : targets[data.section]);
+    const section = `${data.section}/${target && !target.hidden ? target.id : ""}`;
+    if (lastSection !== section) {
+      lastSection = section;
+      if (!target || target.hidden || target.id === "hero") {
+        window.scrollTo({ top: 0, behavior: "instant" });
+      } else {
+        target.scrollIntoView({ block: "start", behavior: "instant" });
+      }
+    }
+  });
+}
+
 async function main() {
-  setupTrail();
+  setupChapters();
   bindStrip(document.getElementById("project-strip"));
+  if (previewMode) {
+    setupPreview();
+    return;
+  }
+  setupTrail();
   try {
     const [me, projects] = await Promise.all([loadJson("/api/me"), loadJson("/api/projects")]);
-    meData = me;
-    projectsData = projects;
-    renderMe(me);
-    renderProjects(projects);
-    skillItems = collectSkills(me, projectItems);
-    syncSkills();
-    trailInvalidate();
+    renderContent(me, projects);
+    const anchor = document.getElementById(location.hash.slice(1));
+    if (anchor?.matches("main > section:not([hidden])")) {
+      anchor.scrollIntoView({ behavior: "instant" });
+    }
     watchSkills();
   } catch (err) {
     showStatus("status.loadFail");
