@@ -3,6 +3,7 @@
 (function () {
   var STORAGE_KEY = "aboutme-lang";
   var LANGS = ["ru", "en"];
+  var preview = Boolean(window.aboutmeTheme?.preview);
 
   var DICT = {
     ru: {
@@ -14,7 +15,8 @@
       "nav.clips": "Клипы",
       "lang.label": "Язык",
       "theme.dark": "Тёмная тема",
-      "term.open": "/ терминал",
+      "hero.projects": "К проектам",
+      "hero.next": "Показать следующую фигуру",
       "term.label": "Терминал",
       "term.input": "Команда",
       "term.hint": "Tab — дополнить, ↑↓ — история, Esc — закрыть",
@@ -41,7 +43,7 @@
       "timeline.work": "работа",
       "timeline.project": "проект",
       "footer.built": "Сайт работает на своём API: nginx и FastAPI.",
-      "footer.hint": "Нажми /, чтобы открыть терминал.",
+      "footer.top": "Наверх ↑",
       "status.loadFail": "Не удалось загрузить данные с API. Обнови страницу через минуту.",
       "clips.title": "Клипы",
       "clips.headline": "Здесь будут короткие видео с проектов.",
@@ -108,7 +110,8 @@
       "nav.clips": "Clips",
       "lang.label": "Language",
       "theme.dark": "Dark theme",
-      "term.open": "/ terminal",
+      "hero.projects": "View projects",
+      "hero.next": "Show next shape",
       "term.label": "Terminal",
       "term.input": "Command",
       "term.hint": "Tab to complete, ↑↓ for history, Esc to close",
@@ -135,7 +138,7 @@
       "timeline.work": "work",
       "timeline.project": "project",
       "footer.built": "This site runs on its own API: nginx and FastAPI.",
-      "footer.hint": "Press / to open the terminal.",
+      "footer.top": "Back to top ↑",
       "status.loadFail": "Couldn’t load data from the API. Refresh in a minute.",
       "clips.title": "Clips",
       "clips.headline": "Short videos from my projects will live here.",
@@ -264,7 +267,7 @@
     var changed = next !== lang;
     lang = next;
     root.setAttribute("lang", next);
-    if (remember) {
+    if (remember && !preview) {
       try {
         window.localStorage.setItem(STORAGE_KEY, next);
       } catch (err) {
@@ -280,7 +283,7 @@
     return true;
   }
 
-  lang = stored() || "ru";
+  lang = preview ? "ru" : stored() || "ru";
   root.setAttribute("lang", lang);
 
   window.aboutmeI18n = {
@@ -298,6 +301,9 @@
 
   document.addEventListener("DOMContentLoaded", function () {
     translate();
+    if (preview) {
+      return;
+    }
     var buttons = document.querySelectorAll("[data-lang]");
     for (var i = 0; i < buttons.length; i += 1) {
       buttons[i].addEventListener("click", function (event) {

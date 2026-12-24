@@ -1,4 +1,5 @@
 import copy
+import hashlib
 import json
 import logging
 import os
@@ -17,7 +18,7 @@ from app import schemas
 from app.content import seed_about, seed_projects, seed_theme
 
 SITE_ROW_ID = 1
-_COLUMNS = frozenset({"theme", "about", "projects"})
+CONTENT_RESOURCES = {"about": "me", "projects": "projects", "theme": "theme"}
 RESOURCE_KEYS = ("theme", "me", "projects", "users")
 ADMIN_ROLE = "admin"
 _POOL_MAX = 8
@@ -32,7 +33,7 @@ def _mem() -> dict[str, Any]:
     return _memory
 _ready = False
 _postgres = False
-_cache: dict[str, Any] = {}
+_content_lock = threading.Lock()
 _pool: Queue[psycopg.Connection] | None = None
 _pool_size = 0
 _pool_lock = threading.Lock()
@@ -51,6 +52,14 @@ class DuplicateUser(Exception):
 
 
 class UnknownRole(Exception):
+    pass
+
+
+class ContentConflict(Exception):
+    pass
+
+
+class ContentForbidden(Exception):
     pass
 
 
@@ -395,7 +404,6 @@ def _init_postgres(url: str) -> None:
 
 def init_site_state() -> None:
     global _ready, _postgres
-    _cache.clear()
     url = _database_url()
     if url:
         _init_postgres(url)
@@ -415,7 +423,6 @@ def ensure_site_state() -> None:
 def reload_seed() -> None:
     """Replace live state with JSON/theme seed and reset users. Used by tests."""
     global _ready, _memory, _postgres
-    _cache.clear()
     seed = _blank_site()
     url = _database_url()
     if url:
@@ -454,22 +461,15 @@ def reload_seed() -> None:
 
 
 def _require_column(column: str) -> str:
-    if column not in _COLUMNS:
+    if column not in CONTENT_RESOURCES:
         raise ValueError("invalid column")
     return column
-
-
-def _remember(column: str, value: Any) -> Any:
-    stored = copy.deepcopy(value)
-    _cache[column] = stored
-    return copy.deepcopy(stored)
 
 
 def _fetch_column(column: str) -> Any:
     column = _require_column(column)
     ensure_site_state()
-    if column in _cache:
-        return copy.deepcopy(_cache[column])
+    # Другие процессы тоже могут публиковать изменения. Читаем актуальную строку.
     if _postgres:
         with _pg() as conn:
             row = conn.execute(
@@ -488,9 +488,9 @@ def _fetch_column(column: str) -> Any:
                 ).fetchone()
         if row is None:
             raise RuntimeError("site_state missing")
-        return _remember(column, _normalize(column, row[0]))
-    _mem()
-    return _remember(column, _normalize(column, _memory[column]))
+        return _normalize(column, row[0])
+    with _content_lock:
+        return _normalize(column, _mem()[column])
 
 
 def _store_column(column: str, value: Any) -> Any:
@@ -508,10 +508,10 @@ def _store_column(column: str, value: Any) -> Any:
                 ).format(sql.Identifier(column)),
                 (json.dumps(value), SITE_ROW_ID),
             )
-        return _remember(column, value)
-    _mem()
-    _memory[column] = copy.deepcopy(value)
-    return _remember(column, value)
+    else:
+        with _content_lock:
+            _mem()[column] = copy.deepcopy(value)
+    return copy.deepcopy(value)
 
 
 def get_theme() -> Any:
@@ -536,6 +536,68 @@ def put_about(value: Any) -> Any:
 
 def put_projects(value: Any) -> Any:
     return _store_column("projects", value)
+
+
+def _snapshot(content: dict[str, Any]) -> dict[str, Any]:
+    # Одинаковая версия во всех процессах, в том числе после записи через старый API.
+    encoded = json.dumps(content, sort_keys=True, separators=(",", ":")).encode()
+    return {**content, "revision": hashlib.sha256(encoded).hexdigest()}
+
+
+def _read_content(conn: psycopg.Connection | None, *, lock: bool = False) -> dict[str, Any]:
+    if conn is None:
+        raw = _mem()
+    else:
+        query = sql.SQL("SELECT about, projects, theme FROM site_state WHERE id = %s")
+        if lock:
+            query += sql.SQL(" FOR UPDATE")
+        row = conn.execute(query, (SITE_ROW_ID,)).fetchone()
+        if row is None:
+            raise RuntimeError("site_state missing")
+        raw = {"about": row[0], "projects": row[1], "theme": row[2]}
+    return _snapshot({key: _normalize(key, raw[key]) for key in CONTENT_RESOURCES})
+
+
+def get_content() -> dict[str, Any]:
+    ensure_site_state()
+    if _postgres:
+        with _pg() as conn:
+            return _read_content(conn)
+    with _content_lock:
+        return _read_content(None)
+
+
+def _changes(current: dict[str, Any], draft: dict[str, Any], resources: list[str]) -> dict[str, Any]:
+    if draft["revision"] != current["revision"]:
+        raise ContentConflict
+    changes = {key: draft[key] for key in CONTENT_RESOURCES if draft[key] != current[key]}
+    if any(CONTENT_RESOURCES[key] not in resources for key in changes):
+        raise ContentForbidden
+    return changes
+
+
+def put_content(draft: dict[str, Any], resources: list[str]) -> dict[str, Any]:
+    """Проверка версии и прав и запись всех изменённых разделов под одной блокировкой."""
+    ensure_site_state()
+    if _postgres:
+        with _pg() as conn, conn.transaction():
+            changes = _changes(_read_content(conn, lock=True), draft, resources)
+            if changes:
+                # Нетронутые поля сохраняют исходный формат, в том числе старые записи.
+                assignments = sql.SQL(", ").join(
+                    sql.SQL("{} = %s::jsonb").format(sql.Identifier(key)) for key in changes
+                )
+                conn.execute(
+                    sql.SQL("UPDATE site_state SET {}, updated_at = NOW() WHERE id = %s").format(
+                        assignments
+                    ),
+                    [json.dumps(value) for value in changes.values()] + [SITE_ROW_ID],
+                )
+    else:
+        with _content_lock:
+            changes = _changes(_read_content(None), draft, resources)
+            _mem().update(copy.deepcopy(changes))
+    return _snapshot({key: draft[key] for key in CONTENT_RESOURCES})
 
 
 def _user_from_row(row: Any) -> dict[str, Any]:

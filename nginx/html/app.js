@@ -22,12 +22,12 @@ const MATTER_SRC = "/vendor/matter-0.20.0.min.js";
 const MEDIA_PATH = /^\/media\/[A-Za-z0-9._-]+$/;
 
 const I18N = window.aboutmeI18n;
+const previewMode = Boolean(window.aboutmeTheme?.preview);
 const t = (key, vars) => I18N.t(key, vars);
 const pick = (value) => I18N.pick(value);
 
 const motionQuery = window.matchMedia("(prefers-reduced-motion: reduce)");
 const wideQuery = window.matchMedia("(min-width: 900px)");
-const bootStarted = performance.now();
 
 let meData = null;
 let projectsData = null;
@@ -159,17 +159,125 @@ function rainbow(hue, alpha = 1) {
   return `rgba(${r}, ${g}, ${b}, ${alpha})`;
 }
 
+// Три замкнутые кривые. Кольца поперёк касательной образуют поверхность.
+// Сначала рисуем дальние грани, чтобы линии не просвечивали сквозь узел.
+function knotFaces(shape) {
+  function curve(t) {
+    const { sin, cos } = Math;
+    if (shape === 1) {
+      return [2.4 * cos(t), 1.5 * sin(t), 1.5 * sin(3 * t)];
+    }
+    if (shape === 2) {
+      return [2.6 * cos(t), 1.3 * sin(2 * t), sin(t)];
+    }
+    return [sin(t) + 2 * sin(2 * t), cos(t) - 2 * cos(2 * t), -sin(3 * t)];
+  }
+
+  const rings = shape === 0 ? 136 : 104;
+  const sides = 26;
+  const radius = shape === 0 ? 0.71 : 0.76;
+  const roll = shape === 0 ? -0.32 : 0.35;
+  const tilt = shape === 1 ? 0.73 : 0.22;
+  const rows = [];
+  for (let i = 0; i < rings; i++) {
+    const t = (2 * Math.PI * i) / rings;
+    const center = curve(t);
+    const [dx, dy, dz] = curve(t + 0.001).map((p, k) => p - center[k]);
+    const yaw = Math.atan2(dy, dx);
+    const pitch = Math.atan2(dz, Math.hypot(dx, dy));
+    const ring = [];
+    for (let j = 0; j < sides; j++) {
+      const angle = (2 * Math.PI * j) / sides;
+      const a = radius * Math.cos(angle);
+      const b = radius * Math.sin(angle);
+      const x = center[0] - a * Math.sin(yaw) - b * Math.sin(pitch) * Math.cos(yaw);
+      const y = center[1] + a * Math.cos(yaw) - b * Math.sin(pitch) * Math.sin(yaw);
+      const z = center[2] + b * Math.cos(pitch);
+      const v = y * Math.cos(tilt) - z * Math.sin(tilt);
+      ring.push([
+        x * Math.cos(roll) - v * Math.sin(roll),
+        x * Math.sin(roll) + v * Math.cos(roll),
+        y * Math.sin(tilt) + z * Math.cos(tilt),
+      ]);
+    }
+    rows.push(ring);
+  }
+  const faces = [];
+  rows.forEach((row, i) => {
+    const next = rows[(i + 1) % rings];
+    row.forEach((p, j) => {
+      const k = (j + 1) % sides;
+      const points = [p, next[j], next[k], row[k]];
+      const depth = points.reduce((sum, point) => sum + point[2], 0);
+      faces.push({ points, depth });
+    });
+  });
+  return faces.sort((a, b) => a.depth - b.depth);
+}
+
+function setupFigure() {
+  const box = document.querySelector(".figure");
+  const canvas = document.getElementById("knot");
+  const context = canvas.getContext("2d");
+  if (!context) {
+    return;
+  }
+  let shape = 0;
+  let previous = "";
+  function draw() {
+    const ink = getComputedStyle(canvas).getPropertyValue("--accent").trim();
+    const bg = cssVar("--bg");
+    const key = [shape, ink, bg].join();
+    if (key === previous) {
+      return;
+    }
+    previous = key;
+    const faces = knotFaces(shape);
+    const points = faces.flatMap((face) => face.points);
+    const xs = points.map((point) => point[0]);
+    const ys = points.map((point) => point[1]);
+    const left = Math.min(...xs);
+    const top = Math.min(...ys);
+    const width = Math.max(...xs) - left;
+    const height = Math.max(...ys) - top;
+    const scale = 0.94 * Math.min(canvas.width / width, canvas.height / height);
+    context.resetTransform();
+    context.clearRect(0, 0, canvas.width, canvas.height);
+    context.translate(canvas.width / 2, canvas.height / 2);
+    context.scale(scale, scale);
+    context.translate(-left - width / 2, -top - height / 2);
+    context.lineWidth = 2.5 / scale;
+    context.lineJoin = "round";
+    context.fillStyle = bg;
+    context.strokeStyle = ink;
+    for (const face of faces) {
+      context.beginPath();
+      for (const [x, y] of face.points) {
+        context.lineTo(x, y);
+      }
+      context.closePath();
+      context.fill();
+      context.stroke();
+    }
+  }
+  draw();
+  box.hidden = false;
+  box.querySelector("button").addEventListener("click", () => {
+    shape = (shape + 1) % 3;
+    document.getElementById("shape-count").textContent = `0${shape + 1} / 03`;
+    draw();
+  });
+  window.addEventListener("aboutme:theme", draw);
+}
+
 // --- Загрузка ------------------------------------------------------------------
 
 function finishBoot() {
-  const wait = calm() ? 0 : Math.max(0, 900 - (performance.now() - bootStarted));
-  window.setTimeout(() => {
-    document.body.classList.add("is-ready");
-    const preloader = document.getElementById("preloader");
-    if (preloader) {
-      window.setTimeout(() => preloader.remove(), calm() ? 0 : 450);
-    }
-  }, wait);
+  document.body.classList.add("is-ready");
+  const preloader = document.getElementById("preloader");
+  if (preloader) {
+    window.setTimeout(() => preloader.remove(), calm() || previewMode ? 0 : 200);
+  }
 }
 
 // --- О себе, плеер, таймлайн --------------------------------------------------
@@ -177,9 +285,12 @@ function finishBoot() {
 function linkAnchor(link) {
   const anchor = el("a", null, link.name);
   const href = safeUrl(link.url);
-  if (href) {
+  if (href && !previewMode) {
     anchor.href = href;
   }
+  const mark = el("span", "external", "↗");
+  mark.setAttribute("aria-hidden", "true");
+  anchor.append(mark);
   anchor.rel = "noopener noreferrer";
   anchor.target = "_blank";
   return anchor;
@@ -190,19 +301,27 @@ function renderMe(me) {
   document.title = name || "koppaO";
   const heading = document.getElementById("name");
   heading.textContent = name;
+  heading.classList.toggle("long-name", name.length > 7);
+  document.getElementById("brand-name").textContent = document.title;
   document.getElementById("headline").textContent = pick(me.headline);
 
   const aboutText = pick(me.about);
   document.getElementById("about").textContent = aboutText;
 
+  const primary = document.getElementById("primary-social");
+  primary.replaceChildren();
   const socials = document.getElementById("socials");
   socials.replaceChildren();
-  for (const item of me.socials || []) {
+  for (const [index, item] of (me.socials || []).entries()) {
     const entry = el("li");
     const link = linkAnchor(item);
     link.rel = "me noopener noreferrer";
-    entry.append(link);
-    socials.append(entry);
+    if (index === 0) {
+      primary.append(link);
+    } else {
+      entry.append(link);
+      socials.append(entry);
+    }
   }
   document.getElementById("about-text").hidden = !aboutText && !socials.childElementCount;
 
@@ -400,6 +519,21 @@ function projectTitle(project) {
   return project.title || project.slug || t("project.fallback");
 }
 
+// Симметричная пиксельная метка зависит от slug и сохраняется при сортировке.
+function projectMark(project) {
+  const mark = el("span", "project-mark");
+  mark.setAttribute("aria-hidden", "true");
+  let seed = 0;
+  for (const char of project.slug || projectTitle(project)) {
+    seed = (seed * 31 + char.charCodeAt(0)) >>> 0;
+  }
+  for (let i = 0; i < 15; i++) {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    mark.append(el("span", seed >>> 31 ? "filled" : ""));
+  }
+  return mark;
+}
+
 function fillProject(target, project) {
   const description = pick(project.description);
   if (description) {
@@ -408,7 +542,9 @@ function fillProject(target, project) {
   if (project.stack?.length) {
     const stack = el("ul", "stack");
     for (const item of project.stack) {
-      stack.append(el("li", null, item));
+      const tech = el("li", null, item);
+      paintChip(tech, guessKind(item));
+      stack.append(tech);
     }
     target.append(stack);
   }
@@ -462,10 +598,12 @@ function bindStrip(strip) {
     node.style.transform = `translate3d(${x}px, 0, 0)`;
   }
 
-  strip.addEventListener("aboutme:reset", () => {
-    x = 0;
+  function reset() {
+    const card = previewMode && track()?.children[selectedProject];
+    x = card ? -card.offsetLeft : 0;
     apply();
-  });
+  }
+  strip.addEventListener("aboutme:reset", reset);
 
   strip.addEventListener("pointerdown", (event) => {
     if (event.button !== 0) {
@@ -546,7 +684,7 @@ function bindStrip(strip) {
       apply();
     }
   });
-  window.addEventListener("resize", apply);
+  window.addEventListener("resize", previewMode ? reset : apply);
 }
 
 function renderProjects(payload) {
@@ -554,15 +692,26 @@ function renderProjects(payload) {
   const index = document.getElementById("project-index");
   const strip = document.getElementById("project-strip");
   projectItems = Array.isArray(payload?.projects) ? payload.projects : [];
+  document.querySelector(".project-jump").hidden = !projectItems.length;
   if (!projectItems.length) {
     section.hidden = true;
     return;
   }
 
+  const single = projectItems.length === 1;
+  section.classList.toggle("is-single", single);
+  section.hidden = false;
   index.replaceChildren();
   const track = el("div", "strip-track");
   projectItems.forEach((project, projectIndex) => {
     const item = el("li");
+    index.append(item);
+    if (single) {
+      const title = el("h3");
+      title.append(projectMark(project), projectTitle(project));
+      item.append(title);
+      return;
+    }
     const button = el("button", null, projectTitle(project));
     button.type = "button";
     button.setAttribute("aria-controls", "project-preview");
@@ -570,7 +719,6 @@ function renderProjects(payload) {
     button.addEventListener("focus", () => selectProject(projectIndex));
     button.addEventListener("click", () => selectProject(projectIndex));
     item.append(button);
-    index.append(item);
 
     const card = el("article", "card");
     card.append(el("h3", null, projectTitle(project)));
@@ -579,9 +727,8 @@ function renderProjects(payload) {
   });
 
   strip.replaceChildren(track);
-  strip.dispatchEvent(new Event("aboutme:reset"));
   selectProject(Math.min(selectedProject, projectItems.length - 1));
-  section.hidden = false;
+  strip.dispatchEvent(new Event("aboutme:reset"));
 }
 
 // --- Скиллы: капсулы на Matter.js -------------------------------------------
@@ -1117,7 +1264,7 @@ const TRAIL_ZONES = [
 // Вокруг текста и всего, с чем можно взаимодействовать, держим отступ в две клетки.
 const TRAIL_AVOID = "a, button, input, textarea, select, img, .chip, .kind-btn";
 // Эти места закрыты целиком: пластинка с кнопкой, капсулы, лента проектов.
-const TRAIL_CLOSED = "#player, .skills-world, .strip";
+const TRAIL_CLOSED = "#player, .skills-world, .strip, .figure";
 
 function randomGlyph() {
   return GLYPH_CHARSET[Math.floor(Math.random() * GLYPH_CHARSET.length)];
@@ -1837,7 +1984,9 @@ function rerender() {
   trailInvalidate();
 }
 
-window.addEventListener("aboutme:lang", rerender);
+if (!previewMode) {
+  window.addEventListener("aboutme:lang", rerender);
+}
 window.addEventListener("aboutme:theme", () => {
   recolorTimeline();
   recolorPhysics();
@@ -1851,18 +2000,85 @@ motionQuery.addEventListener("change", () => {
   syncSkills();
 });
 
+const navigation = Array.from(document.querySelectorAll('.nav a[href^="#"]'), (link) => ({
+  link,
+  section: document.getElementById(link.hash.slice(1)),
+}));
+
+function renderContent(me, projects) {
+  meData = me;
+  projectsData = projects;
+  renderMe(me);
+  renderProjects(projects);
+  skillItems = collectSkills(me, projectItems);
+  syncSkills();
+  for (const { link, section } of navigation) {
+    link.hidden = section.hidden;
+  }
+  trailInvalidate();
+}
+
+function setupPreview() {
+  // В режиме редактора переходы и команды терминала выключены.
+  document.querySelector(".masthead").inert = true;
+  for (const link of document.querySelectorAll("a[href]")) {
+    link.removeAttribute("href");
+  }
+  const targets = {
+    profile: "hero",
+    socials: "about-section",
+    player: "about-section",
+    timeline: "timeline-section",
+    projects: "projects-section",
+    skills: "skills-section",
+    theme: "hero",
+  };
+  let lastSection;
+  window.addEventListener("message", (event) => {
+    const data = event.data;
+    if (event.origin !== location.origin || event.source !== window.parent || data?.type !== "portfolio-preview") {
+      return;
+    }
+    if (!data.about || !Array.isArray(data.projects?.projects)) {
+      return;
+    }
+    window.aboutmeTheme.preview(data.theme, data.mode);
+    I18N.set(data.lang);
+    // renderProjects выбирает эту запись и сдвигает ленту к ней на телефоне.
+    if (data.section === "projects" && Number.isInteger(data.projectIndex) &&
+        data.projectIndex >= 0 && data.projectIndex < data.projects.projects.length) {
+      selectedProject = data.projectIndex;
+    }
+    renderContent(data.about, data.projects);
+    if (!document.body.classList.contains("is-ready")) {
+      finishBoot();
+    }
+    // Ввод и выбор палитры не должны сбрасывать ручную прокрутку.
+    const firstLink = data.section === "socials" && (data.about.socials?.length || 0) <= 1;
+    const target = document.getElementById(firstLink ? "hero" : targets[data.section]);
+    const section = `${data.section}/${target && !target.hidden ? target.id : ""}`;
+    if (lastSection !== section) {
+      lastSection = section;
+      if (!target || target.hidden || target.id === "hero") {
+        window.scrollTo({ top: 0, behavior: "instant" });
+      } else {
+        target.scrollIntoView({ block: "start", behavior: "instant" });
+      }
+    }
+  });
+}
+
 async function main() {
-  setupTrail();
+  setupFigure();
   bindStrip(document.getElementById("project-strip"));
+  if (previewMode) {
+    setupPreview();
+    return;
+  }
+  setupTrail();
   try {
     const [me, projects] = await Promise.all([loadJson("/api/me"), loadJson("/api/projects")]);
-    meData = me;
-    projectsData = projects;
-    renderMe(me);
-    renderProjects(projects);
-    skillItems = collectSkills(me, projectItems);
-    syncSkills();
-    trailInvalidate();
+    renderContent(me, projects);
     watchSkills();
   } catch (err) {
     showStatus("status.loadFail");

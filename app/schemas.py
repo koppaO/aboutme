@@ -3,6 +3,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 COLOR_RE = re.compile(r"^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$")
+INVALID_TEXT_RE = re.compile(r"[\x00\ud800-\udfff]")
 COLOR_KEYS = ("--bg", "--ink", "--muted", "--line", "--panel", "--signal")
 THEME_MODES = ("light", "dark")
 LEGACY_THEME_KEYS = ("sun", "grain", "tree")
@@ -40,7 +41,8 @@ class PayloadError(ValueError):
 
 
 def _clip(value: Any, limit: int) -> str:
-    if not isinstance(value, str):
+    # PostgreSQL JSONB и UTF-8 не принимают NUL и одиночные суррогаты.
+    if not isinstance(value, str) or INVALID_TEXT_RE.search(value):
         raise PayloadError("invalid text")
     return value.strip()[:limit]
 
@@ -70,7 +72,10 @@ def _color(value: Any) -> str:
 
 def _url(value: Any) -> str:
     url = _clip(value, MAX_URL)
-    parsed = urlparse(url)
+    try:
+        parsed = urlparse(url)
+    except ValueError as exc:
+        raise PayloadError("invalid url") from exc
     if parsed.scheme not in ("http", "https") or not parsed.netloc:
         raise PayloadError("invalid url")
     if url.split(":", 1)[0].lower() not in ("http", "https"):

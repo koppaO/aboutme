@@ -54,10 +54,14 @@ async def _json_body(request: Request) -> Any:
         raise HTTPException(status_code=400, detail="invalid json") from exc
 
 
-def _parse_or_422(parse, raw: Any) -> Any:
+def _parse_or_422(parse, raw: Any, *, section: str | None = None) -> Any:
     try:
         return parse(raw)
     except schemas.PayloadError as exc:
+        if section:
+            raise HTTPException(
+                status_code=422, detail={"section": section, "message": str(exc)}
+            ) from exc
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
@@ -142,6 +146,48 @@ def session(request: Request) -> JSONResponse:
     user = auth.require_user(request)
     resources = db.role_resources(int(user["role_id"]))
     return _json({"ok": True, "login": user["login"], "resources": resources})
+
+
+def _content_resources(request: Request) -> list[str]:
+    user = auth.require_user(request)
+    resources = db.role_resources(int(user["role_id"]))
+    if not any(key in resources for key in db.CONTENT_RESOURCES.values()):
+        raise HTTPException(status_code=403, detail="forbidden")
+    return resources
+
+
+@app.get("/admin/content")
+def admin_content(request: Request) -> JSONResponse:
+    _content_resources(request)
+    return _json(db.get_content())
+
+
+@app.put("/admin/content")
+async def put_admin_content(request: Request) -> JSONResponse:
+    auth.require_origin(request)
+    resources = await asyncio.to_thread(_content_resources, request)
+    raw = await _json_body(request)
+    if not isinstance(raw, dict):
+        raise HTTPException(
+            status_code=422, detail={"section": "content", "message": "invalid content"}
+        )
+    revision = raw.get("revision")
+    if not isinstance(revision, str) or not revision:
+        raise HTTPException(
+            status_code=422, detail={"section": "revision", "message": "invalid revision"}
+        )
+    draft = {
+        "revision": revision,
+        "about": _parse_or_422(schemas.parse_about, raw.get("about"), section="about"),
+        "projects": _parse_or_422(schemas.parse_projects, raw.get("projects"), section="projects"),
+        "theme": _parse_or_422(schemas.parse_theme, raw.get("theme"), section="theme"),
+    }
+    try:
+        return _json(await asyncio.to_thread(db.put_content, draft, resources))
+    except db.ContentConflict as exc:
+        raise HTTPException(status_code=409, detail="content changed") from exc
+    except db.ContentForbidden as exc:
+        raise HTTPException(status_code=403, detail="forbidden") from exc
 
 
 @app.put("/theme")

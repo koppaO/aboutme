@@ -9,6 +9,7 @@
   var KEYS = ["--bg", "--ink", "--muted", "--line", "--panel", "--signal"];
   var COLOR = /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i;
   var root = document.documentElement;
+  var preview = window.parent !== window && location.pathname === "/" && location.search === "?preview=1";
   var system = window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : null;
   var palettes = null;
 
@@ -111,7 +112,7 @@
     root.setAttribute("data-theme", next);
     paint();
     syncButtons();
-    if (changed) {
+    if (changed || preview) {
       window.dispatchEvent(new CustomEvent("aboutme:theme", { detail: { theme: next } }));
     }
   }
@@ -121,6 +122,19 @@
       write(CHOICE_KEY, name === "dark" ? "dark" : "light");
     }
     apply(name);
+  }
+
+  // Встроенную страницу настраивает редактор. Её палитра и язык никогда
+  // не попадают в настройки посетителя и не перезаписываются ответом API.
+  if (preview) {
+    window.aboutmeTheme = {
+      get: current,
+      preview: function (theme, name) {
+        palettes = clean(theme);
+        apply(name);
+      },
+    };
+    return;
   }
 
   write(LEGACY_KEY, null);

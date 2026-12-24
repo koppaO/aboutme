@@ -4,6 +4,12 @@ from app import auth, schemas
 from app.content import seed_theme
 
 
+@pytest.mark.parametrize("value", ["a\x00b", "a\ud800b", "a\udfffb"])
+def test_reject_text_that_cannot_roundtrip_jsonb(value) -> None:
+    with pytest.raises(schemas.PayloadError):
+        schemas.parse_about({"name": value})
+
+
 def test_localized_from_string() -> None:
     assert schemas._localized("  привет ", 10) == {"ru": "привет", "en": ""}
 
